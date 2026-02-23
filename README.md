@@ -1,80 +1,88 @@
-# MNC Studio
+# Markdown Node Canvas Studio
 
-Minimal, high-performance desktop editor for the Markdown Node Canvas (`.mnc.md`) format.
+Local macOS desktop MVP editor for **Markdown Node Canvas (MNC) v0.3**.
 
-## Status
+The `.mnc.md` file is the single source of truth; canvas state is a deterministic projection.
 
-Early MVP (macOS local development).
+## Runtime Mode
 
-## Goals
+Runtime is **Tauri-first**:
+- App commands for parse/canonical/open/save use Tauri Rust backend.
+- Use `npm run dev` (Tauri) for local development.
 
-- Fast and smooth with hundreds of nodes
-- Deterministic `.mnc.md` load/save behavior
-- Clean, minimal canvas UI
-- Strong automated test coverage for domain logic and UI
+## Repository Layout
 
-## Tech Stack
-
-- **Desktop shell:** Tauri (Rust)
-- **UI:** React + TypeScript
-- **Canvas rendering:** PixiJS
-- **State:** Zustand (or equivalent)
-- **Testing:** Rust tests, Vitest, Playwright
-
-## Platform
-
-- Primary: macOS (Apple Silicon + Intel)
-- Future: cross-platform builds via Tauri (Windows/Linux)
+- `src/`: React frontend
+- `src/state/`: deterministic app state and undo/redo scaffold
+- `src/domain/`: backend bridge + domain helpers
+- `src-tauri/`: Tauri app + Rust workspace
+- `src-tauri/crates/mnc_core/`: parser/graph/canonicalizer
+- `tests/fixtures/`: copied MNC v0.3 fixtures
+- `tests/unit/`: Vitest unit tests
+- `tests/e2e/`: Playwright smoke tests
+- `tests/perf/`: Playwright perf smoke test
+- `docs/adr/`: architecture decisions
 
 ## Prerequisites (macOS)
 
-- Xcode + Command Line Tools
-- Homebrew
-- Node.js LTS
-- pnpm
-- Rust (`rustup`)
-- git
+- Node.js 20+
+- npm 10+
+- Rust stable (rustup)
+- Xcode Command Line Tools
 
-## Development Principles
+## Install
 
-- Test-first or test-alongside implementation
-- Deterministic behavior over convenience
-- Small, reversible iterations
-- Performance is a feature
+```bash
+npm ci
+cargo fetch --manifest-path src-tauri/crates/mnc_core/Cargo.toml
+```
 
-## Testing Requirements
+## Development (Tauri-only)
 
-Every feature must include:
-1. Domain/backend tests (parse/validate/serialize semantics)
-2. Frontend/unit tests (state and component behavior)
-3. E2E coverage for user-visible behavior
+```bash
+npm run dev
+```
 
-No untested feature is considered done.
+### Optional Markdown Body Editor (CodeMirror)
 
-## Planned MVP Scope
+Body editors can be switched to CodeMirror markdown mode with:
 
-- Open/save `.mnc.md`
-- Render nodes/edges on canvas
-- Create/select/move nodes with mouse
-- Edit node markdown in pane/window
-- Inspector for node/style properties
-- Stable undo/redo
+```bash
+VITE_MNC_USE_CM_BODY=1 npm run dev
+```
 
-## Performance Target (MVP)
+CodeMirror is now default-on. To force legacy textarea behavior:
 
-- Interactive editing remains smooth at 300+ nodes on a typical modern computer
-- No major frame drops during pan/zoom/drag
+```bash
+VITE_MNC_USE_CM_BODY=0 npm run dev
+```
 
-## Repository Structure (initial)
 
-- `src/` frontend app
-- `src/canvas/` Pixi rendering layer
-- `src/state/` app/domain state
-- `src/features/` UI feature modules
-- `src-tauri/` Rust/Tauri backend
-- `tests/` frontend/unit/e2e tests
-- `docs/adr/` architecture decision records
+## Testing
 
-## License
+```bash
+npm run lint
+npm run typecheck
+npm run test
+npm run test:e2e
+npm run test:perf
+cargo test --manifest-path src-tauri/crates/mnc_core/Cargo.toml
+cargo check --manifest-path src-tauri/Cargo.toml
+```
 
-MIT
+### Tauri Native Smoke (Local, non-WebDriver)
+
+```bash
+npm run test:tauri:e2e
+```
+
+What it validates:
+- Rust integration roundtrip for parse/open/save file I/O helpers
+- Tauri app binary boots in hidden smoke mode and exits cleanly
+
+## Determinism Contract
+
+- Canonical save always writes deterministic ordering.
+- Node creation uses deterministic `n0001` sequence policy.
+- Parse and graph derivation behavior is test-driven from fixtures.
+- Validation failures force read-only mode; no silent best-effort repair.
