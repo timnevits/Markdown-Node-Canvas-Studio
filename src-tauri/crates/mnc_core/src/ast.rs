@@ -13,6 +13,15 @@ pub struct CanvasHeader {
     pub version: Version,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub struct DocumentSettings {
+    pub hide_tag_preview: bool,
+    pub hide_text_preview: bool,
+    pub hide_resize_corner: bool,
+    pub show_multiple_emoji: bool,
+    pub show_line_breaks_in_text_preview: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Style {
     pub name: String,
@@ -44,6 +53,7 @@ pub struct EdgeOverride {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Document {
     pub header: CanvasHeader,
+    pub settings: DocumentSettings,
     pub styles: Vec<Style>,
     pub rules: Vec<Rule>,
     pub nodes: Vec<Node>,

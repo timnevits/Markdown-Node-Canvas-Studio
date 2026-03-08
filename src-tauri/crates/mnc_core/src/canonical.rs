@@ -15,6 +15,26 @@ pub fn canonicalize(doc: &Document) -> String {
         doc.header.title, doc.header.version.major, doc.header.version.minor
     ));
 
+    let mut setting_tokens: Vec<&str> = Vec::new();
+    if doc.settings.hide_tag_preview {
+        setting_tokens.push("hideTagPreview=true");
+    }
+    if doc.settings.hide_text_preview {
+        setting_tokens.push("hideTextPreview=true");
+    }
+    if doc.settings.hide_resize_corner {
+        setting_tokens.push("hideResizeCorner=true");
+    }
+    if doc.settings.show_multiple_emoji {
+        setting_tokens.push("showMultipleEmoji=true");
+    }
+    if doc.settings.show_line_breaks_in_text_preview {
+        setting_tokens.push("showLineBreaksInTextPreview=true");
+    }
+    if !setting_tokens.is_empty() {
+        sections.push(format!("- doc: {}", setting_tokens.join(" ")));
+    }
+
     let unified_styles = migrate_styles(doc);
     for (tag, props_map) in unified_styles {
         let mut block = vec![format!("== style: {}", tag)];

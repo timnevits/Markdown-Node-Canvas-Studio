@@ -26,4 +26,25 @@ describe("mnc parser", () => {
     const bad = "= canvas: Bad v0.2\n\n== A01: Broken (pos=10,10 style=\"Dark Panel tags=#x)\nBody\n";
     expect(() => parseMnc(bad)).toThrow(/Malformed properties/);
   });
+
+  it("roundtrips document view settings directives", () => {
+    const input =
+      "= canvas: Demo v0.3\n- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true\n\n== A01: Start\n";
+    const doc = parseMnc(input);
+    expect(doc.documentState?.hideTagPreview).toBe(true);
+    expect(doc.documentState?.hideTextPreview).toBe(true);
+    expect(doc.documentState?.hideResizeCorner).toBe(false);
+    expect(doc.documentState?.showMultipleEmoji).toBe(true);
+    expect(doc.documentState?.showLineBreaksInTextPreview).toBe(true);
+
+    const canonical = canonicalizeMnc(doc);
+    expect(canonical).toContain(
+      "- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true"
+    );
+    const reparsed = parseMnc(canonical);
+    expect(reparsed.documentState?.hideTagPreview).toBe(true);
+    expect(reparsed.documentState?.hideTextPreview).toBe(true);
+    expect(reparsed.documentState?.showMultipleEmoji).toBe(true);
+    expect(reparsed.documentState?.showLineBreaksInTextPreview).toBe(true);
+  });
 });

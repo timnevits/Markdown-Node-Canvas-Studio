@@ -1,4 +1,4 @@
-# tests/fixtures/18_inline_link_edge_cases.mnc.md
+# tests/fixtures/18_inline_link_edge_cases.mncanvas
 # Purpose: Lock in supported inline link extraction behaviors.
 # Includes:
 # - multiple inline links on one line

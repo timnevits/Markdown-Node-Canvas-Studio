@@ -29,6 +29,15 @@ export interface MncEdge {
   type?: string;
 }
 
+export interface MncDocumentState {
+  hideTagPreview?: boolean;
+  hideTextPreview?: boolean;
+  hideResizeCorner?: boolean;
+  styleTagPreviews?: boolean;
+  showMultipleEmoji?: boolean;
+  showLineBreaksInTextPreview?: boolean;
+}
+
 export interface MncDocument {
   title: string;
   versionMajor: number;
@@ -37,6 +46,7 @@ export interface MncDocument {
   edges: MncEdge[];
   styles?: MncStyle[];
   rules?: MncLegacyRule[];
+  documentState?: MncDocumentState;
   raw: string;
 }
 

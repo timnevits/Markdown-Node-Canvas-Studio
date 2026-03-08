@@ -1,4 +1,4 @@
-# tests/fixtures/11_style_rules_resolution_smoke.mnc.md
+# tests/fixtures/11_style_rules_resolution_smoke.mncanvas
 # Purpose: Ensure rules map tags to styles; multiple rules apply; later rules override earlier.
 # Expected:
 # - Node A01 has tags #x,#y and base style Default

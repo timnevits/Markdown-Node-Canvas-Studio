@@ -1,4 +1,4 @@
-# tests/fixtures/14_column0_whitespace_and_tabs.mnc.md
+# tests/fixtures/14_column0_whitespace_and_tabs.mncanvas
 # Purpose: Directives are recognized only at column 0 (no leading spaces or tabs).
 # Expected:
 # - The indented "== style:" line is NOT a style block.

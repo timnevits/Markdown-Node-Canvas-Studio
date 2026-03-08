@@ -1,4 +1,4 @@
-# tests/fixtures/15_crlf_normalization.mnc.md
+# tests/fixtures/15_crlf_normalization.mncanvas
 # Purpose: Ensure CRLF input is accepted and newline normalization does not corrupt bodies.
 # NOTE: To actually test CRLF, save this file with Windows line endings (\r\n).
 # Expected:

@@ -169,10 +169,12 @@ function MainApp() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (isToggleInspectorShortcut(event)) {
+        event.preventDefault();
+        setInspectorVisible((value) => !value);
+        return;
+      }
       if (isTextEditingTarget(event.target)) return;
-      if (!isToggleInspectorShortcut(event)) return;
-      event.preventDefault();
-      setInspectorVisible((value) => !value);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -263,6 +265,7 @@ function MainApp() {
       <div className="app-content" style={{ gridTemplateColumns: inspectorVisible ? `minmax(0, 1fr) ${inspectorWidth}px` : "minmax(0, 1fr)" }}>
         <CanvasView
           onTagChipDoubleClick={(tag) => {
+            setInspectorVisible(true);
             setActiveTab("tags");
             setRequestedTag(tag);
           }}
@@ -284,7 +287,7 @@ function MainApp() {
         <div className="startup-overlay" data-testid="startup-file-prompt">
           <div className="startup-card">
             <h2>Open Or Create File</h2>
-            <p>Select an existing `.mnc.md` file or choose where to create a new one.</p>
+            <p>Select an existing `.mncanvas` file or choose where to create a new one.</p>
             <div className="startup-actions">
               <button
                 type="button"

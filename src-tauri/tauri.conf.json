@@ -22,6 +22,20 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "icon": ["icons/icon.png"]
+    "icon": ["icons/icon.png"],
+    "fileAssociations": [
+      {
+        "ext": ["mncanvas"],
+        "name": "Markdown Node Canvas Document",
+        "description": "Markdown Node Canvas document",
+        "role": "Editor",
+        "rank": "Owner",
+        "mimeType": "application/x-mncanvas",
+        "exportedType": {
+          "identifier": "com.timnevits.mncstudio.mncanvas",
+          "conformsTo": ["public.data"]
+        }
+      }
+    ]
   }
 }

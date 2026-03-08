@@ -13,68 +13,68 @@ fn load_fixture(name: &str) -> String {
 }
 
 const PASS_FIXTURES: &[&str] = &[
-    "02_header_first_nonempty.mnc.md",
-    "03_directive_precedence_in_node_body.mnc.md",
-    "04_escaping_directives_everywhere.mnc.md",
-    "05_properties_and_quotes.mnc.md",
-    "06_inline_links_and_types.mnc.md",
-    "07_link_overrides_merge.mnc.md",
-    "08_structural_only_edges.mnc.md",
-    "09_code_fence_inline_links.mnc.md",
-    "10_canonicalization_smoke.mnc.md",
-    "11_style_rules_resolution_smoke.mnc.md",
-    "12_undirected_vs_directed.mnc.md",
-    "13_code_fence_variants_and_info_string.mnc.md",
-    "14_column0_whitespace_and_tabs.mnc.md",
-    "15_crlf_normalization.mnc.md",
-    "18_inline_link_edge_cases.mnc.md",
-    "19_undirected_edge_normalization.mnc.md",
-    "20_override_type_wins_over_inline_default.mnc.md",
-    "21_tag_precedence_by_order.mnc.md",
-    "22_undefined_tag_noop.mnc.md",
-    "23_title_alias_unique_success.mnc.md",
-    "24_title_alias_ambiguity_failure.mnc.md",
-    "25_title_alias_missing_failure.mnc.md",
-    "26_malformed_alias_failure.mnc.md",
-    "27_alias_to_id_canonicalization.mnc.md",
-    "28_mixed_legacy_new_migration.mnc.md",
+    "02_header_first_nonempty.mncanvas",
+    "03_directive_precedence_in_node_body.mncanvas",
+    "04_escaping_directives_everywhere.mncanvas",
+    "05_properties_and_quotes.mncanvas",
+    "06_inline_links_and_types.mncanvas",
+    "07_link_overrides_merge.mncanvas",
+    "08_structural_only_edges.mncanvas",
+    "09_code_fence_inline_links.mncanvas",
+    "10_canonicalization_smoke.mncanvas",
+    "11_style_rules_resolution_smoke.mncanvas",
+    "12_undirected_vs_directed.mncanvas",
+    "13_code_fence_variants_and_info_string.mncanvas",
+    "14_column0_whitespace_and_tabs.mncanvas",
+    "15_crlf_normalization.mncanvas",
+    "18_inline_link_edge_cases.mncanvas",
+    "19_undirected_edge_normalization.mncanvas",
+    "20_override_type_wins_over_inline_default.mncanvas",
+    "21_tag_precedence_by_order.mncanvas",
+    "22_undefined_tag_noop.mncanvas",
+    "23_title_alias_unique_success.mncanvas",
+    "24_title_alias_ambiguity_failure.mncanvas",
+    "25_title_alias_missing_failure.mncanvas",
+    "26_malformed_alias_failure.mncanvas",
+    "27_alias_to_id_canonicalization.mncanvas",
+    "28_mixed_legacy_new_migration.mncanvas",
 ];
 
 const FAIL_FIXTURES: &[&str] = &[
-    "01_header_required.mnc.md",
-    "16_duplicate_nodeid_error.mnc.md",
-    "17_malformed_props_tokenization.mnc.md",
+    "01_header_required.mncanvas",
+    "16_duplicate_nodeid_error.mncanvas",
+    "17_malformed_props_tokenization.mncanvas",
 ];
 
 const GRAPH_PASS_FIXTURES: &[&str] = &[
-    "02_header_first_nonempty.mnc.md",
-    "03_directive_precedence_in_node_body.mnc.md",
-    "04_escaping_directives_everywhere.mnc.md",
-    "05_properties_and_quotes.mnc.md",
-    "06_inline_links_and_types.mnc.md",
-    "07_link_overrides_merge.mnc.md",
-    "08_structural_only_edges.mnc.md",
-    "09_code_fence_inline_links.mnc.md",
-    "10_canonicalization_smoke.mnc.md",
-    "11_style_rules_resolution_smoke.mnc.md",
-    "12_undirected_vs_directed.mnc.md",
-    "13_code_fence_variants_and_info_string.mnc.md",
-    "14_column0_whitespace_and_tabs.mnc.md",
-    "15_crlf_normalization.mnc.md",
-    "18_inline_link_edge_cases.mnc.md",
-    "19_undirected_edge_normalization.mnc.md",
-    "20_override_type_wins_over_inline_default.mnc.md",
-    "21_tag_precedence_by_order.mnc.md",
-    "22_undefined_tag_noop.mnc.md",
-    "23_title_alias_unique_success.mnc.md",
-    "27_alias_to_id_canonicalization.mnc.md",
-    "28_mixed_legacy_new_migration.mnc.md",
+    "02_header_first_nonempty.mncanvas",
+    "03_directive_precedence_in_node_body.mncanvas",
+    "04_escaping_directives_everywhere.mncanvas",
+    "05_properties_and_quotes.mncanvas",
+    "06_inline_links_and_types.mncanvas",
+    "07_link_overrides_merge.mncanvas",
+    "08_structural_only_edges.mncanvas",
+    "09_code_fence_inline_links.mncanvas",
+    "10_canonicalization_smoke.mncanvas",
+    "11_style_rules_resolution_smoke.mncanvas",
+    "12_undirected_vs_directed.mncanvas",
+    "13_code_fence_variants_and_info_string.mncanvas",
+    "14_column0_whitespace_and_tabs.mncanvas",
+    "15_crlf_normalization.mncanvas",
+    "18_inline_link_edge_cases.mncanvas",
+    "19_undirected_edge_normalization.mncanvas",
+    "20_override_type_wins_over_inline_default.mncanvas",
+    "21_tag_precedence_by_order.mncanvas",
+    "22_undefined_tag_noop.mncanvas",
+    "23_title_alias_unique_success.mncanvas",
+    "27_alias_to_id_canonicalization.mncanvas",
+    "28_mixed_legacy_new_migration.mncanvas",
 ];
 
 const GRAPH_FAIL_FIXTURES: &[(&str, &str)] = &[
-    ("24_title_alias_ambiguity_failure.mnc.md", "E_ALIAS_AMBIGUOUS"),
-    ("25_title_alias_missing_failure.mnc.md", "E_ALIAS_UNRESOLVED"),
-    ("26_malformed_alias_failure.mnc.md", "E_ALIAS_MALFORMED"),
+    ("24_title_alias_ambiguity_failure.mncanvas", "E_ALIAS_AMBIGUOUS"),
+    ("25_title_alias_missing_failure.mncanvas", "E_ALIAS_UNRESOLVED"),
+    ("26_malformed_alias_failure.mncanvas", "E_ALIAS_MALFORMED"),
 ];
 
 #[test]
@@ -130,7 +130,7 @@ fn graph_fixtures_validate_alias_rules() {
 
 #[test]
 fn canonicalization_is_deterministic() {
-    let input = load_fixture("10_canonicalization_smoke.mnc.md");
+    let input = load_fixture("10_canonicalization_smoke.mncanvas");
     let doc = parse_document(&input).expect("parse fixture");
     let first = canonicalize(&doc);
 
@@ -142,7 +142,7 @@ fn canonicalization_is_deterministic() {
 
 #[test]
 fn canonicalization_orders_sections_and_props() {
-    let input = load_fixture("10_canonicalization_smoke.mnc.md");
+    let input = load_fixture("10_canonicalization_smoke.mncanvas");
     let doc = parse_document(&input).expect("parse fixture");
     let canonical = canonicalize(&doc);
 
@@ -168,7 +168,7 @@ fn canonicalization_orders_sections_and_props() {
 
 #[test]
 fn canonicalization_rewrites_alias_targets_to_ids() {
-    let input = load_fixture("27_alias_to_id_canonicalization.mnc.md");
+    let input = load_fixture("27_alias_to_id_canonicalization.mncanvas");
     let doc = parse_document(&input).expect("parse fixture");
     let canonical = canonicalize(&doc);
     assert!(canonical.contains("[jump](mnc:T01 \"Choice\")"));
@@ -177,7 +177,7 @@ fn canonicalization_rewrites_alias_targets_to_ids() {
 
 #[test]
 fn canonicalization_migrates_legacy_styles_to_unified_tags() {
-    let input = load_fixture("28_mixed_legacy_new_migration.mnc.md");
+    let input = load_fixture("28_mixed_legacy_new_migration.mncanvas");
     let doc = parse_document(&input).expect("parse fixture");
     let canonical = canonicalize(&doc);
 
@@ -200,7 +200,7 @@ fn canonicalization_does_not_rewrite_aliases_inside_code_fences() {
 
 #[test]
 fn graph_derivation_respects_code_fences() {
-    let input = load_fixture("09_code_fence_inline_links.mnc.md");
+    let input = load_fixture("09_code_fence_inline_links.mncanvas");
     let doc = parse_document(&input).expect("parse fixture");
     let graph = derive_graph(&doc).expect("derive graph");
 
@@ -210,7 +210,7 @@ fn graph_derivation_respects_code_fences() {
 
 #[test]
 fn override_type_wins_over_inline_default() {
-    let input = load_fixture("20_override_type_wins_over_inline_default.mnc.md");
+    let input = load_fixture("20_override_type_wins_over_inline_default.mncanvas");
     let doc = parse_document(&input).expect("parse fixture");
     let graph = derive_graph(&doc).expect("derive graph");
 

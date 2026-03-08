@@ -1,4 +1,4 @@
-# tests/fixtures/27_alias_to_id_canonicalization.mnc.md
+# tests/fixtures/27_alias_to_id_canonicalization.mncanvas
 # Purpose: Canonical save rewrites alias links to ID links.
 # Expected: PASS
 # Expected after canonical save:

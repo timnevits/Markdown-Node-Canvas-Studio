@@ -2,7 +2,7 @@
 
 Local macOS desktop MVP editor for **Markdown Node Canvas (MNC) v0.3**.
 
-The `.mnc.md` file is the single source of truth; canvas state is a deterministic projection.
+The `.mncanvas` file is the single source of truth; canvas state is a deterministic projection.
 
 ## Runtime Mode
 

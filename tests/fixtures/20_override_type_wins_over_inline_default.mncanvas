@@ -1,4 +1,4 @@
-# tests/fixtures/20_override_type_wins_over_inline_default.mnc.md
+# tests/fixtures/20_override_type_wins_over_inline_default.mncanvas
 # Purpose: Inline link title attribute sets default edge type, but explicit override can replace it.
 # Expected:
 # - Derived edge A01 -> A02 exists.

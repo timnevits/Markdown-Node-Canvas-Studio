@@ -1,4 +1,4 @@
-You are implementing “Markdown Node Canvas Studio”: a local macOS desktop MVP editor for Markdown Node Canvas (MNC) v0.2 where the `.mnc.md` file is the single source of truth and the canvas UI is a deterministic projection of that file.
+You are implementing “Markdown Node Canvas Studio”: a local macOS desktop MVP editor for Markdown Node Canvas (MNC) v0.2 where the `.mncanvas` file is the single source of truth and the canvas UI is a deterministic projection of that file.
 
 Repos:
 - Spec + fixtures (read first): https://github.com/timnevits/MarkdownNodeCanvas
@@ -108,7 +108,7 @@ D) E2E/UI tests (keep minimal at first):
 Architecture decisions required as ADRs in `docs/adr/`:
 1) State model + undo/redo approach
 2) Rust vs TS boundary and why
-3) File I/O approach for `.mnc.md` (open/save, canonical save policy)
+3) File I/O approach for `.mncanvas` (open/save, canonical save policy)
 4) Pixi rendering approach (scene graph + culling/batching approach)
 5) Deterministic NODEID generation policy
 

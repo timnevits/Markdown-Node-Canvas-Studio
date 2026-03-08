@@ -4,7 +4,7 @@ mod graph;
 mod parser;
 
 pub use ast::{
-    CanvasHeader, Document, Edge, EdgeKey, EdgeOverride, Graph, Node, Rule, Style, Version,
+    CanvasHeader, Document, DocumentSettings, Edge, EdgeKey, EdgeOverride, Graph, Node, Rule, Style, Version,
 };
 pub use canonical::canonicalize;
 pub use graph::{derive_graph, GraphError};

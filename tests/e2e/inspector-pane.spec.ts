@@ -110,3 +110,148 @@ test("inspector pane toggles via platform shortcut", async ({ page }) => {
   await page.keyboard.press(shortcut);
   await expect(pane).toBeVisible();
 });
+
+test("document preview toggles hide node text/tags/corner and persist via canonical roundtrip", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: store.doc.nodes.map((node) =>
+        node.id === "n0001"
+          ? {
+              ...node,
+              title: "Preview Node",
+              body: "Visible body preview before toggle.",
+              width: 280,
+              height: 140,
+              tags: ["#one", "#two"]
+            }
+          : node
+      )
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc });
+  });
+
+  await expect(page.getByTestId("node-body-n0001")).toBeVisible();
+  await expect(page.getByTestId("node-tags-n0001").locator(".tag-chip")).toHaveCount(2);
+  await expect(page.getByTestId("node-resize-n0001")).toHaveCSS("opacity", "1");
+
+  await page.getByRole("tab", { name: "Document" }).click();
+  await page.getByTestId("doc-hide-tag-preview").check();
+  await page.getByTestId("doc-hide-text-preview").check();
+  await page.getByTestId("doc-hide-resize-corner").check();
+  await page.getByTestId("doc-show-line-breaks-in-text-preview").check();
+
+  await expect(page.getByTestId("node-body-n0001")).toHaveCount(0);
+  await expect(page.getByTestId("node-tags-n0001").locator(".tag-chip")).toHaveCount(0);
+  await expect(page.getByTestId("node-resize-n0001")).toHaveCSS("opacity", "0");
+
+  const state = await page.evaluate(() => window.__MNC_STORE__?.getState().doc.documentState ?? null);
+  expect(state).toEqual({
+    hideTagPreview: true,
+    hideTextPreview: true,
+    hideResizeCorner: true,
+    showLineBreaksInTextPreview: true
+  });
+});
+
+test("document line break preview toggle preserves body line breaks in nodes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: store.doc.nodes.map((node) =>
+        node.id === "n0001"
+          ? {
+              ...node,
+              title: "Preview Node",
+              body: "First line\nSecond line",
+              width: 280,
+              height: 180
+            }
+          : node
+      )
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc });
+  });
+
+  const before = await page.evaluate(() => {
+    const preview = document.querySelector<HTMLElement>('[data-testid="node-body-n0001"]');
+    if (!preview) return null;
+    return window.getComputedStyle(preview).whiteSpace;
+  });
+  expect(before).toBe("normal");
+
+  await page.getByRole("tab", { name: "Document" }).click();
+  await page.getByTestId("doc-show-line-breaks-in-text-preview").check();
+
+  const after = await page.evaluate(() => {
+    const preview = document.querySelector<HTMLElement>('[data-testid="node-body-n0001"]');
+    if (!preview) return null;
+    return {
+      whiteSpace: window.getComputedStyle(preview).whiteSpace,
+      text: preview.textContent
+    };
+  });
+
+  expect(after).toEqual({
+    whiteSpace: "pre-line",
+    text: "First line\nSecond line"
+  });
+});
+
+test("node style explanation shows non-default source tags and jumps to tags inspector", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextStyles = [...(store.doc.styles ?? [])];
+    const defaultIndex = nextStyles.findIndex((style) => style.name === "#default");
+    if (defaultIndex >= 0) {
+      nextStyles[defaultIndex] = {
+        ...nextStyles[defaultIndex],
+        props: { ...nextStyles[defaultIndex].props, bg: "#ffffff", titleFont: "Georgia" }
+      };
+    }
+    nextStyles.push({ name: "#green", props: { bg: "#22c55e" } });
+    nextStyles.push({ name: "#corner", props: { titleFont: "Monaco" } });
+    nextStyles.push({ name: "#cat", props: { borderStyle: "dashed" } });
+    const nextDoc = {
+      ...store.doc,
+      nodes: store.doc.nodes.map((node) =>
+        node.id === "n0001"
+          ? {
+              ...node,
+              tags: ["#green", "#corner", "#cat"]
+            }
+          : node
+      ),
+      styles: nextStyles
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc, selectedIds: ["n0001"] });
+  });
+
+  await page.getByTestId("inspector-mode-node").click();
+  await page.getByTestId("inspector-node-explain-button").click();
+
+  const panel = page.getByTestId("inspector-node-explain-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Background");
+  await expect(panel).toContainText("Title Font");
+  await expect(panel).toContainText("Border Style");
+  await expect(panel).toContainText("#green");
+  await expect(panel).toContainText("#corner");
+  await expect(panel).toContainText("#cat");
+  await expect(panel).not.toContainText("#default");
+
+  await panel.getByRole("button", { name: "#corner" }).first().click();
+  await expect(page.getByTestId("inspector-mode-style")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("style-rename-input")).toHaveValue("corner");
+});

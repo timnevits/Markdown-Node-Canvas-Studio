@@ -1,4 +1,4 @@
-# tests/fixtures/26_malformed_alias_failure.mnc.md
+# tests/fixtures/26_malformed_alias_failure.mncanvas
 # Purpose: Malformed alias syntax is a deterministic validation error.
 # Expected: FAIL
 # Expected error code: E_ALIAS_MALFORMED

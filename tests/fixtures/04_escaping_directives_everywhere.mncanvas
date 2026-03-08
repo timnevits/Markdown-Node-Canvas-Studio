@@ -1,4 +1,4 @@
-# tests/fixtures/04_escaping_directives_everywhere.mnc.md
+# tests/fixtures/04_escaping_directives_everywhere.mncanvas
 # Purpose: Escaped directive-looking lines are literal text everywhere.
 # Expected:
 # - Escaped lines at top-level are NOT parsed as directives (treated as notes or ignored)

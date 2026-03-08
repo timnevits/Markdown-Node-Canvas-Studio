@@ -20,6 +20,13 @@ export function parseMnc(text: string): MncDocument {
   const edges: MncEdge[] = [];
   const styles: MncStyle[] = [];
   const rules: MncLegacyRule[] = [];
+  const documentState = {
+    hideTagPreview: false,
+    hideTextPreview: false,
+    hideResizeCorner: false,
+    showMultipleEmoji: false,
+    showLineBreaksInTextPreview: false
+  };
 
   let i = lines.indexOf(headerLine) + 1;
   while (i < lines.length) {
@@ -50,6 +57,21 @@ export function parseMnc(text: string): MncDocument {
       if (match) {
         rules.push({ tag: match[1], style: match[2].trim() });
       }
+      i += 1;
+      continue;
+    }
+
+    if (line.startsWith("- doc: ")) {
+      const props = parsePropsStrict(line.slice(7).trim());
+      documentState.hideTagPreview = parseBooleanLike(props, "hideTagPreview", documentState.hideTagPreview);
+      documentState.hideTextPreview = parseBooleanLike(props, "hideTextPreview", documentState.hideTextPreview);
+      documentState.hideResizeCorner = parseBooleanLike(props, "hideResizeCorner", documentState.hideResizeCorner);
+      documentState.showMultipleEmoji = parseBooleanLike(props, "showMultipleEmoji", documentState.showMultipleEmoji);
+      documentState.showLineBreaksInTextPreview = parseBooleanLike(
+        props,
+        "showLineBreaksInTextPreview",
+        documentState.showLineBreaksInTextPreview
+      );
       i += 1;
       continue;
     }
@@ -122,12 +144,24 @@ export function parseMnc(text: string): MncDocument {
     edges,
     styles,
     rules,
+    documentState,
     raw: normalized
   };
 }
 
 export function canonicalizeMnc(doc: MncDocument): string {
   const lines: string[] = [`= canvas: ${doc.title} v${doc.versionMajor}.${doc.versionMinor}`, ""];
+  const docSettings = doc.documentState;
+  const docTokens: string[] = [];
+  if (docSettings?.hideTagPreview) docTokens.push("hideTagPreview=true");
+  if (docSettings?.hideTextPreview) docTokens.push("hideTextPreview=true");
+  if (docSettings?.hideResizeCorner) docTokens.push("hideResizeCorner=true");
+  if (docSettings?.showMultipleEmoji) docTokens.push("showMultipleEmoji=true");
+  if (docSettings?.showLineBreaksInTextPreview) docTokens.push("showLineBreaksInTextPreview=true");
+  if (docTokens.length > 0) {
+    lines.push(`- doc: ${docTokens.join(" ")}`);
+    lines.push("");
+  }
   const migratedStyles = migrateStyles(doc.styles ?? [], doc.rules ?? []);
 
   for (const [tag, props] of [...migratedStyles.entries()].sort(([a], [b]) => a.localeCompare(b))) {
@@ -166,6 +200,14 @@ export function canonicalizeMnc(doc: MncDocument): string {
   }
 
   return `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+}
+
+function parseBooleanLike(props: Map<string, string>, key: string, fallback: boolean): boolean {
+  if (!props.has(key)) return fallback;
+  const value = (props.get(key) ?? "true").trim().toLowerCase();
+  if (value === "" || value === "true" || value === "1" || value === "yes" || value === "on") return true;
+  if (value === "false" || value === "0" || value === "no" || value === "off") return false;
+  return fallback;
 }
 
 function compareEdge(a: MncEdge, b: MncEdge): number {

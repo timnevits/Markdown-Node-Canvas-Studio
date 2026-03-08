@@ -4,7 +4,7 @@
 - Status: Accepted
 
 ## Context
-`.mnc.md` is the only source of truth. Save behavior must be deterministic.
+`.mncanvas` is the only source of truth. Save behavior must be deterministic.
 
 ## Decision
 - Open: parse file text strictly; on validation failure keep editor read-only and surface errors.

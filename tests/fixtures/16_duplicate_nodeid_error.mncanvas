@@ -1,4 +1,4 @@
-# tests/fixtures/16_duplicate_nodeid_error.mnc.md
+# tests/fixtures/16_duplicate_nodeid_error.mncanvas
 # Purpose: Define behavior for duplicate NODEID.
 # Recommended: FAIL for determinism.
 # Expected: FAIL (duplicate NODEID A01)

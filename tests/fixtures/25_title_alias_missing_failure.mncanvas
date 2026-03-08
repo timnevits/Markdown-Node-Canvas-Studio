@@ -1,4 +1,4 @@
-# tests/fixtures/25_title_alias_missing_failure.mnc.md
+# tests/fixtures/25_title_alias_missing_failure.mncanvas
 # Purpose: Title alias fails when target title does not exist.
 # Expected: FAIL
 # Expected error code: E_ALIAS_UNRESOLVED

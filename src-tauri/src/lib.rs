@@ -1,11 +1,11 @@
 pub mod backend_io;
 
 use backend_io::{
-    canonicalize_projection, ensure_mnc_md_extension, has_mnc_md_extension, parse_and_canonicalize, read_mnc_file,
+    canonicalize_projection, ensure_mncanvas_extension, has_supported_mnc_extension, parse_and_canonicalize, read_mnc_file,
     write_mnc_file, ProjectionDocument,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{create_dir_all, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -29,12 +29,31 @@ struct FileOpenResponse {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+struct BootstrapStylePayload {
+    name: String,
+    props: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct BootstrapRulePayload {
+    tag: String,
+    style: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct BodyEditorBootstrapPayload {
     node_id: String,
     title: String,
     body: String,
+    node_bg: String,
     text_font: String,
     title_font: String,
+    tags: Vec<String>,
+    all_tags: Vec<String>,
+    styles: Vec<BootstrapStylePayload>,
+    rules: Vec<BootstrapRulePayload>,
+    style_tag_previews: bool,
+    show_multiple_emoji: bool,
 }
 
 fn body_editor_bootstrap_store() -> &'static Mutex<HashMap<String, BodyEditorBootstrapPayload>> {
@@ -60,15 +79,14 @@ fn canonicalize_projection_mnc(input: ProjectionDocument) -> Result<String, Stri
 #[tauri::command]
 fn open_mnc_file() -> Result<Option<FileOpenResponse>, String> {
     let picked = rfd::FileDialog::new()
-        .add_filter("Markdown Node Canvas", &["mnc.md"])
         .set_title("Open MNC File")
         .pick_file();
 
     let Some(path) = picked else {
         return Ok(None);
     };
-    if !has_mnc_md_extension(&path) {
-        return Err("Only .mnc.md files can be opened".to_string());
+    if !has_supported_mnc_extension(&path) {
+        return Err("Only .mncanvas files can be opened".to_string());
     }
 
     let content = read_mnc_file(&path)?;
@@ -85,17 +103,17 @@ fn save_mnc_file(
     current_path: Option<String>,
 ) -> Result<Option<String>, String> {
     let path = if let Some(existing) = current_path {
-        ensure_mnc_md_extension(&PathBuf::from(existing))
+        ensure_mncanvas_extension(&PathBuf::from(existing))
     } else {
         let Some(chosen) = rfd::FileDialog::new()
-            .add_filter("Markdown Node Canvas", &["mnc.md"])
+            .add_filter("Markdown Node Canvas", &["mncanvas"])
             .set_title("Save MNC File")
             .set_file_name(&default_name)
             .save_file()
         else {
             return Ok(None);
         };
-        ensure_mnc_md_extension(&chosen)
+        ensure_mncanvas_extension(&chosen)
     };
 
     write_mnc_file(&path, &content)?;
@@ -105,28 +123,28 @@ fn save_mnc_file(
 #[tauri::command]
 fn choose_save_mnc_file(default_name: String) -> Result<Option<String>, String> {
     let Some(chosen) = rfd::FileDialog::new()
-        .add_filter("Markdown Node Canvas", &["mnc.md"])
+        .add_filter("Markdown Node Canvas", &["mncanvas"])
         .set_title("Choose MNC File Location")
         .set_file_name(&default_name)
         .save_file()
     else {
         return Ok(None);
     };
-    let path = ensure_mnc_md_extension(&chosen);
+    let path = ensure_mncanvas_extension(&chosen);
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
 fn save_as_mnc_file(default_name: String, content: String) -> Result<Option<String>, String> {
     let Some(chosen) = rfd::FileDialog::new()
-        .add_filter("Markdown Node Canvas", &["mnc.md"])
+        .add_filter("Markdown Node Canvas", &["mncanvas"])
         .set_title("Save MNC File As")
         .set_file_name(&default_name)
         .save_file()
     else {
         return Ok(None);
     };
-    let path = ensure_mnc_md_extension(&chosen);
+    let path = ensure_mncanvas_extension(&chosen);
     write_mnc_file(&path, &content)?;
     Ok(Some(path.to_string_lossy().to_string()))
 }
@@ -137,8 +155,15 @@ fn open_body_editor_window(
     node_id: String,
     title: String,
     body: String,
+    node_bg: String,
     text_font: String,
     title_font: String,
+    tags: Vec<String>,
+    all_tags: Vec<String>,
+    styles: Vec<BootstrapStylePayload>,
+    rules: Vec<BootstrapRulePayload>,
+    style_tag_previews: bool,
+    show_multiple_emoji: bool,
     main_label: Option<String>,
 ) -> Result<String, String> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
@@ -159,15 +184,22 @@ fn open_body_editor_window(
                 node_id: node_id.clone(),
                 title: title.clone(),
                 body,
+                node_bg,
                 text_font,
                 title_font,
+                tags,
+                all_tags,
+                styles,
+                rules,
+                style_tag_previews,
+                show_multiple_emoji,
             },
         );
 
     let window = WebviewWindowBuilder::new(&app, label.clone(), WebviewUrl::App(url.into()))
         .title(format!("Text: {}", title))
-        .inner_size(520.0, 380.0)
-        .min_inner_size(320.0, 220.0)
+        .inner_size(620.0, 760.0)
+        .min_inner_size(360.0, 420.0)
         .resizable(true)
         .build()
         .map_err(|error| error.to_string())?;

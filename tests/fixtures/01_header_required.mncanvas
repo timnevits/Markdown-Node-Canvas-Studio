@@ -1,4 +1,4 @@
-# tests/fixtures/01_header_required.mnc.md
+# tests/fixtures/01_header_required.mncanvas
 # Purpose: Ensure parser requires first non-empty line to be the canvas header.
 # Expected: FAIL (header missing)
 

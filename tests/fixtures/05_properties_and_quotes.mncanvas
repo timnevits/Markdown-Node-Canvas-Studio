@@ -1,4 +1,4 @@
-# tests/fixtures/05_properties_and_quotes.mnc.md
+# tests/fixtures/05_properties_and_quotes.mncanvas
 # Purpose: Parse properties with key=value, flags, quoted values, and escaped quotes.
 # Expected:
 # - Node props: pos, size, tags list, style string with spaces, magnet flag, layer, seq

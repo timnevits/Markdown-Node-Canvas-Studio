@@ -39,7 +39,17 @@ interface RustDocument {
     tag: string;
     style: string;
   }>;
+  settings?: RustDocumentSettings;
   nodes: RustNode[];
+}
+
+interface RustDocumentSettings {
+  hide_tag_preview?: boolean;
+  hide_text_preview?: boolean;
+  hide_resize_corner?: boolean;
+  style_tag_previews?: boolean;
+  show_multiple_emoji?: boolean;
+  show_line_breaks_in_text_preview?: boolean;
 }
 
 interface RustGraph {
@@ -69,8 +79,15 @@ export interface TearOffStatePayload {
   title: string;
   body: string;
   exists: boolean;
+  nodeBg?: string;
   textFont?: string;
   titleFont?: string;
+  tags?: string[];
+  allTags?: string[];
+  styles?: MncStyle[];
+  rules?: MncLegacyRule[];
+  styleTagPreviews?: boolean;
+  showMultipleEmoji?: boolean;
   requesterLabel?: string;
 }
 
@@ -82,6 +99,16 @@ export interface TearOffRequestPayload {
 export interface TearOffBodyUpdatePayload {
   nodeId: string;
   body: string;
+}
+
+export interface TearOffTagsUpdatePayload {
+  nodeId: string;
+  tags: string[];
+}
+
+export interface TearOffTitleUpdatePayload {
+  nodeId: string;
+  title: string;
 }
 
 export interface TearOffCommitTagPayload {
@@ -119,6 +146,14 @@ interface RustProjectionDocument {
   title: string;
   version_major: number;
   version_minor: number;
+  settings?: {
+    hide_tag_preview?: boolean;
+    hide_text_preview?: boolean;
+    hide_resize_corner?: boolean;
+    style_tag_previews?: boolean;
+    show_multiple_emoji?: boolean;
+    show_line_breaks_in_text_preview?: boolean;
+  };
   styles: Array<{ name: string; props: Array<[string, string]> }>;
   rules: Array<{ tag: string; style: string }>;
   nodes: RustProjectionNode[];
@@ -129,8 +164,15 @@ export interface BodyEditorBootstrapPayload {
   node_id: string;
   title: string;
   body: string;
+  node_bg?: string;
   text_font?: string;
   title_font?: string;
+  tags?: string[];
+  all_tags?: string[];
+  styles?: MncStyle[];
+  rules?: MncLegacyRule[];
+  style_tag_previews?: boolean;
+  show_multiple_emoji?: boolean;
 }
 
 export async function parseWithBackend(text: string): Promise<MncDocument> {
@@ -144,6 +186,14 @@ export async function canonicalizeWithBackend(doc: MncDocument): Promise<string>
     title: doc.title,
     version_major: doc.versionMajor,
     version_minor: doc.versionMinor,
+    settings: {
+      hide_tag_preview: Boolean(doc.documentState?.hideTagPreview),
+      hide_text_preview: Boolean(doc.documentState?.hideTextPreview),
+      hide_resize_corner: Boolean(doc.documentState?.hideResizeCorner),
+      style_tag_previews: Boolean(doc.documentState?.styleTagPreviews),
+      show_multiple_emoji: Boolean(doc.documentState?.showMultipleEmoji),
+      show_line_breaks_in_text_preview: Boolean(doc.documentState?.showLineBreaksInTextPreview)
+    },
     styles: (doc.styles ?? []).map((style) => ({
       name: style.name,
       props: Object.entries(style.props)
@@ -236,8 +286,15 @@ export async function openBodyTearOffWindow(
   nodeId: string,
   title: string,
   body: string,
+  nodeBg: string,
   textFont: string,
-  titleFont: string
+  titleFont: string,
+  tags: string[],
+  allTags: string[],
+  styles: MncStyle[],
+  rules: MncLegacyRule[],
+  styleTagPreviews: boolean,
+  showMultipleEmoji: boolean
 ): Promise<string> {
   if (!hasTauriRuntime()) {
     throw new Error("Tauri runtime is unavailable");
@@ -247,8 +304,15 @@ export async function openBodyTearOffWindow(
     nodeId,
     title,
     body,
+    nodeBg,
     textFont,
     titleFont,
+    tags,
+    allTags,
+    styles,
+    rules,
+    styleTagPreviews,
+    showMultipleEmoji,
     mainLabel: "main"
   })) as string;
 }
@@ -403,6 +467,14 @@ function mapRustToDoc(response: RustParseResponse): MncDocument {
     title: response.document.header.title,
     versionMajor: response.document.header.version.major,
     versionMinor: response.document.header.version.minor,
+    documentState: {
+      hideTagPreview: Boolean(response.document.settings?.hide_tag_preview),
+      hideTextPreview: Boolean(response.document.settings?.hide_text_preview),
+      hideResizeCorner: Boolean(response.document.settings?.hide_resize_corner),
+      styleTagPreviews: Boolean(response.document.settings?.style_tag_previews),
+      showMultipleEmoji: Boolean(response.document.settings?.show_multiple_emoji),
+      showLineBreaksInTextPreview: Boolean(response.document.settings?.show_line_breaks_in_text_preview)
+    },
     nodes,
     edges,
     styles,

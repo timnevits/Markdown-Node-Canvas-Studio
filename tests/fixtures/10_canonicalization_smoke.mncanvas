@@ -1,4 +1,4 @@
-# tests/fixtures/10_canonicalization_smoke.mnc.md
+# tests/fixtures/10_canonicalization_smoke.mncanvas
 # Purpose: A compact file to canonical-save and compare ordering and property formatting.
 # Suggested assertions after canonical save:
 # - Styles sorted by name

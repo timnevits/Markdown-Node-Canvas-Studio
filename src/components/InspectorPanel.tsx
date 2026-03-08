@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
+import emojiData from "@emoji-mart/data";
+import { Picker as EmojiMartPicker } from "emoji-mart";
 import { DEFAULT_TAG_NAME, DEFAULT_TAG_STYLE_PROPS } from "../domain/defaultStyle";
 import { chipThemeForNodeFill } from "../domain/chipTheme";
 import { applyTagCommit, findTagQuery, matchingTags } from "../domain/tagInput";
 import { effectiveNodeTags } from "../domain/tags";
+import { clampStyleExplanationAnchor, computeStyleExplanationAnchor, resolveNodeStyleExplanation } from "../domain/styleExplanation";
 import type { MncNode } from "../domain/types";
-import { MarkdownBodyEditor, type MarkdownBodyEditorHandle, type MarkdownBodyKeyEvent } from "./MarkdownBodyEditor";
+import { type MarkdownBodyEditorHandle, type MarkdownBodyKeyEvent } from "./MarkdownBodyEditor";
+import { NodeEditorSurface } from "./NodeEditorSurface";
 import { useAppStore } from "../state/store";
 import { textareaCaretClientRect, type CaretClientRect } from "../domain/caret";
 
@@ -27,9 +31,9 @@ const FONT_SIZE_OPTIONS = ["11", "12", "13", "14", "16", "18", "20", "24", "28",
 const JUSTIFICATION_OPTIONS = ["left", "center", "right"];
 const BORDER_SIZE_OPTIONS = ["1", "2", "3", "4", "6", "8"];
 const CORNER_RADIUS_OPTIONS = ["0", "4", "8", "12", "16", "24", "32"];
-const STICKER_OPTIONS = ["", "⭐", "🔥", "✅", "⚠️", "🧠", "📌", "🚧", "💡", "📝"];
 const TAG_CHIP_DRAG_START_DISTANCE = 4;
 const TAG_SELECTION_SURFACE_EVENT = "mnc:tag-selection-surface";
+const INSPECTOR_TITLE_FONT_SIZE_PX = 28;
 
 export function InspectorPanel({
   activeTab,
@@ -44,8 +48,10 @@ export function InspectorPanel({
   const doc = useAppStore((state) => state.doc);
   const selectedIds = useAppStore((state) => state.selectedIds);
   const documentBackground = useAppStore((state) => state.documentBackground);
+  const documentState = useAppStore((state) => state.doc.documentState);
   const setDocumentTitle = useAppStore((state) => state.setDocumentTitle);
   const setDocumentBackground = useAppStore((state) => state.setDocumentBackground);
+  const setDocumentViewSetting = useAppStore((state) => state.setDocumentViewSetting);
   const addTagToNode = useAppStore((state) => state.addTagToNode);
   const removeTagFromNode = useAppStore((state) => state.removeTagFromNode);
   const moveTagsOnNode = useAppStore((state) => state.moveTagsOnNode);
@@ -80,6 +86,9 @@ export function InspectorPanel({
   const styleTagPopoverRef = useRef<HTMLDivElement | null>(null);
   const styleTagInputRef = useRef<HTMLInputElement | null>(null);
   const styleTagOptionsRef = useRef<HTMLDivElement | null>(null);
+  const emojiPickerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const emojiPickerPopoverRef = useRef<HTMLDivElement | null>(null);
+  const emojiPickerMountRef = useRef<HTMLDivElement | null>(null);
   const tagsSectionRef = useRef<HTMLElement | null>(null);
 
   const selectedNode = useMemo(
@@ -99,6 +108,16 @@ export function InspectorPanel({
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [doc.nodes, doc.styles]);
 
+  const tagsInUse = useMemo(() => {
+    const set = new Set<string>();
+    for (const node of doc.nodes) {
+      for (const tag of effectiveNodeTags(node)) {
+        if (tag !== DEFAULT_TAG_NAME) set.add(tag);
+      }
+    }
+    return set;
+  }, [doc.nodes]);
+
   const [selectedTag, setSelectedTag] = useState<string>(DEFAULT_TAG_NAME);
   const [renameValue, setRenameValue] = useState<string>(DEFAULT_TAG_NAME);
   const [selectedNodeTags, setSelectedNodeTags] = useState<string[]>([]);
@@ -115,10 +134,30 @@ export function InspectorPanel({
   const [nodeTagQuery, setNodeTagQuery] = useState<{ field: "title" | "body"; start: number; end: number; query: string } | null>(null);
   const [nodeTagIndex, setNodeTagIndex] = useState(0);
   const [nodeTagAnchor, setNodeTagAnchor] = useState<CaretClientRect | null>(null);
+  const [inspectorTitleEditing, setInspectorTitleEditing] = useState(false);
+  const [inspectorTagInput, setInspectorTagInput] = useState("");
+  const [inspectorTagInputFocused, setInspectorTagInputFocused] = useState(false);
+  const [inspectorTagInputIndex, setInspectorTagInputIndex] = useState(0);
   const [styleTagOpen, setStyleTagOpen] = useState(false);
   const [styleTagQuery, setStyleTagQuery] = useState("");
   const [styleTagIndex, setStyleTagIndex] = useState(0);
   const [styleTagListMaxHeight, setStyleTagListMaxHeight] = useState(170);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{ left: number; top: number; width: number } | null>(null);
+
+  function updateEmojiPickerAnchor(source?: DOMRect | null): void {
+    const rect = source ?? emojiPickerButtonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.min(352, window.innerWidth - 16);
+    const estimatedHeight = 435;
+    let left = rect.right - width;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    let top = rect.bottom + 8;
+    if (top + estimatedHeight > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - estimatedHeight - 8);
+    }
+    setEmojiPickerAnchor({ left, top, width });
+  }
 
   useEffect(() => {
     if (!availableTags.includes(selectedTag)) {
@@ -157,6 +196,66 @@ export function InspectorPanel({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [styleTagOpen]);
+
+  useEffect(() => {
+    if (!emojiPickerOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target as Node;
+      if (emojiPickerButtonRef.current?.contains(target) || emojiPickerPopoverRef.current?.contains(target)) return;
+      setEmojiPickerOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setEmojiPickerOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [emojiPickerOpen]);
+
+  useLayoutEffect(() => {
+    if (!emojiPickerOpen) return;
+    updateEmojiPickerAnchor();
+    const raf = window.requestAnimationFrame(() => updateEmojiPickerAnchor());
+    window.addEventListener("resize", updateEmojiPickerAnchor);
+    window.addEventListener("scroll", updateEmojiPickerAnchor, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", updateEmojiPickerAnchor);
+      window.removeEventListener("scroll", updateEmojiPickerAnchor, true);
+    };
+  }, [emojiPickerOpen]);
+
+  useEffect(() => {
+    if (!emojiPickerOpen || !emojiPickerMountRef.current) return;
+    const picker = new EmojiMartPicker({
+      data: emojiData,
+      autoFocus: true,
+      dynamicWidth: true,
+      previewPosition: "none",
+      searchPosition: "sticky",
+      navPosition: "bottom",
+      theme: "light",
+      set: "native",
+      onEmojiSelect: (emoji: { native?: string }) => {
+        setStyleProp(selectedTag, "sticker", emoji.native ?? "");
+        setEmojiPickerOpen(false);
+      }
+    });
+    const mount = emojiPickerMountRef.current;
+    mount.replaceChildren(picker as unknown as Node);
+    return () => {
+      mount.replaceChildren();
+    };
+  }, [emojiPickerOpen, selectedTag, setStyleProp]);
+
+  useEffect(() => {
+    setEmojiPickerOpen(false);
+  }, [selectedTag, activeTab]);
 
   useEffect(() => {
     if (!styleTagOpen) return;
@@ -212,6 +311,10 @@ export function InspectorPanel({
 
   useEffect(() => {
     setSelectedNodeTags([]);
+    setInspectorTitleEditing(false);
+    setInspectorTagInput("");
+    setInspectorTagInputFocused(false);
+    setInspectorTagInputIndex(0);
   }, [selectedNode?.id]);
 
   useEffect(() => {
@@ -348,45 +451,85 @@ export function InspectorPanel({
     () => (selectedNode ? resolveNodeStyleProps(selectedNode, doc.styles ?? []) : DEFAULT_TAG_STYLE_PROPS),
     [doc.styles, selectedNode]
   );
+  const rawStyleByTag = useMemo(() => resolveRawStylePropsByTag(doc.styles ?? []), [doc.styles]);
+  const resolvedStyleByTag = useMemo(() => resolveStylePropsByTag(doc.styles ?? []), [doc.styles]);
+  const defaultStyleProps = useMemo(
+    () => resolvedStyleByTag.get(DEFAULT_TAG_NAME) ?? DEFAULT_TAG_STYLE_PROPS,
+    [resolvedStyleByTag]
+  );
   const inspectorChipTheme = useMemo(
     () => chipThemeForNodeFill(selectedNodeStyleEffective.bg),
     [selectedNodeStyleEffective.bg]
   );
+  const styleTagPreviews = Boolean(documentState?.styleTagPreviews);
+  const showMultipleEmoji = Boolean(documentState?.showMultipleEmoji);
   const isDefaultTag = selectedTag === DEFAULT_TAG_NAME;
+  const [styleExplanationOpen, setStyleExplanationOpen] = useState(false);
+  const [styleExplanationAnchor, setStyleExplanationAnchor] = useState<{ left: number; top: number } | null>(null);
+  const styleExplanationRef = useRef<HTMLDivElement | null>(null);
+  const styleExplanationPopoverRef = useRef<HTMLDivElement | null>(null);
   const hasOwn = useCallback(
     (key: string) => Object.prototype.hasOwnProperty.call(selectedStyleOwn, key),
     [selectedStyleOwn]
+  );
+  const selectedNodeStyleExplanation = useMemo(
+    () => (selectedNode ? resolveNodeStyleExplanation(selectedNode, rawStyleByTag, showMultipleEmoji) : []),
+    [rawStyleByTag, selectedNode, showMultipleEmoji]
   );
 
   const allTagOptions = useMemo(() => {
     const set = new Set<string>(availableTags);
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [availableTags]);
+  const nodeAssignableTagOptions = useMemo(
+    () => allTagOptions.filter((tag) => tag !== DEFAULT_TAG_NAME),
+    [allTagOptions]
+  );
+  const visibleSelectedNodeTagEntries = useMemo(
+    () =>
+      (selectedNode?.tags ?? [])
+        .map((tag, rawIndex) => ({ tag, rawIndex }))
+        .filter((entry) => entry.tag !== DEFAULT_TAG_NAME),
+    [selectedNode?.tags]
+  );
 
   const nodeTagSuggestions = useMemo(() => {
     if (!nodeTagQuery) return [];
-    return matchingTags(allTagOptions, nodeTagQuery.query);
-  }, [allTagOptions, nodeTagQuery]);
+    return matchingTags(nodeAssignableTagOptions, nodeTagQuery.query);
+  }, [nodeAssignableTagOptions, nodeTagQuery]);
   const nodeTagCreateTag = useMemo(() => {
     const normalized = normalizeTag(nodeTagQuery?.query ?? "");
     if (!normalized || normalized === "#") return null;
-    if (allTagOptions.includes(normalized)) return null;
+    if (normalized === DEFAULT_TAG_NAME || nodeAssignableTagOptions.includes(normalized)) return null;
     return normalized;
-  }, [allTagOptions, nodeTagQuery?.query]);
+  }, [nodeAssignableTagOptions, nodeTagQuery?.query]);
   const nodeTagOptions = useMemo(() => {
     const options = [];
     if (nodeTagCreateTag) options.push(nodeTagCreateTag);
     options.push(...nodeTagSuggestions);
     return options;
   }, [nodeTagCreateTag, nodeTagSuggestions]);
+  const inspectorTagInputOptions = useMemo(() => {
+    if (!selectedNode) return [];
+    const matches = matchingTags(nodeAssignableTagOptions, inspectorTagInput).filter((tag) => !(selectedNode.tags ?? []).includes(tag));
+    const normalized = normalizeTag(inspectorTagInput);
+    if (!inspectorTagInput.trim() || !normalized || normalized === "#") {
+      return matches;
+    }
+    if (normalized === DEFAULT_TAG_NAME || nodeAssignableTagOptions.includes(normalized) || (selectedNode.tags ?? []).includes(normalized)) {
+      return matches;
+    }
+    return [normalized, ...matches];
+  }, [inspectorTagInput, nodeAssignableTagOptions, selectedNode]);
 
   const styleTagOptions = useMemo(() => {
-    const matches = matchingTags(allTagOptions, styleTagQuery);
+    const nonDefaultTags = allTagOptions.filter((tag) => tag !== DEFAULT_TAG_NAME);
+    const matches = matchingTags(nonDefaultTags, styleTagQuery);
     const normalized = normalizeTag(styleTagQuery);
     if (!styleTagQuery.trim() || allTagOptions.includes(normalized)) {
-      return matches.map((tag) => ({ tag, create: false }));
+      return [{ tag: DEFAULT_TAG_NAME, create: false }, ...matches.map((tag) => ({ tag, create: false }))];
     }
-    return [{ tag: normalized, create: true }, ...matches.map((tag) => ({ tag, create: false }))];
+    return [{ tag: DEFAULT_TAG_NAME, create: false }, { tag: normalized, create: true }, ...matches.map((tag) => ({ tag, create: false }))];
   }, [allTagOptions, styleTagQuery]);
 
   useEffect(() => {
@@ -401,9 +544,59 @@ export function InspectorPanel({
     if (styleTagOptions.length === 0) {
       setStyleTagIndex(0);
     } else if (styleTagIndex >= styleTagOptions.length) {
-      setStyleTagIndex(0);
+      setStyleTagIndex(styleTagQuery.trim() ? Math.min(1, styleTagOptions.length - 1) : 0);
     }
-  }, [styleTagIndex, styleTagOptions.length]);
+  }, [styleTagIndex, styleTagOptions.length, styleTagQuery]);
+
+  useEffect(() => {
+    setStyleTagIndex(styleTagQuery.trim() ? Math.min(1, styleTagOptions.length - 1) : 0);
+  }, [styleTagOptions.length, styleTagQuery]);
+
+  useEffect(() => {
+    if (inspectorTagInputOptions.length === 0) {
+      setInspectorTagInputIndex(0);
+    } else if (inspectorTagInputIndex >= inspectorTagInputOptions.length) {
+      setInspectorTagInputIndex(0);
+    }
+  }, [inspectorTagInputIndex, inspectorTagInputOptions.length]);
+
+  useEffect(() => {
+    if (!selectedNode) {
+      setStyleExplanationOpen(false);
+      setStyleExplanationAnchor(null);
+    }
+  }, [selectedNode]);
+
+  useEffect(() => {
+    if (!styleExplanationOpen) return;
+    const onWindowMouseDown = (event: MouseEvent): void => {
+      const target = event.target as Node | null;
+      if (styleExplanationRef.current?.contains(target)) return;
+      setStyleExplanationOpen(false);
+      setStyleExplanationAnchor(null);
+    };
+    const onWindowKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setStyleExplanationOpen(false);
+        setStyleExplanationAnchor(null);
+      }
+    };
+    window.addEventListener("mousedown", onWindowMouseDown);
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onWindowMouseDown);
+      window.removeEventListener("keydown", onWindowKeyDown);
+    };
+  }, [styleExplanationOpen]);
+
+  useLayoutEffect(() => {
+    if (!styleExplanationOpen || !styleExplanationAnchor || !styleExplanationPopoverRef.current) return;
+    const rect = styleExplanationPopoverRef.current.getBoundingClientRect();
+    const nextAnchor = clampStyleExplanationAnchor(styleExplanationAnchor, { width: rect.width, height: rect.height });
+    if (nextAnchor.left !== styleExplanationAnchor.left || nextAnchor.top !== styleExplanationAnchor.top) {
+      setStyleExplanationAnchor(nextAnchor);
+    }
+  }, [styleExplanationAnchor, styleExplanationOpen, selectedNodeStyleExplanation.length]);
 
   const edgeStyleOptions = useMemo(() => {
     const set = new Set<string>(["default"]);
@@ -500,6 +693,21 @@ export function InspectorPanel({
     }
   };
 
+  const commitInspectorInputTag = useCallback(
+    (optionIndex?: number): void => {
+      if (!selectedNode) return;
+      const selected = inspectorTagInputOptions[optionIndex ?? inspectorTagInputIndex];
+      const normalized = normalizeTag(selected ?? inspectorTagInput);
+      if (!normalized || normalized === "#") return;
+      addTagToNode(selectedNode.id, normalized);
+      setInspectorAnimatedTag(normalized);
+      window.setTimeout(() => setInspectorAnimatedTag((current) => (current === normalized ? null : current)), 260);
+      setInspectorTagInput("");
+      setInspectorTagInputIndex(0);
+    },
+    [addTagToNode, inspectorTagInput, inspectorTagInputIndex, inspectorTagInputOptions, selectedNode]
+  );
+
   const opacityValue = parseFloat(selectedStyleOwn.opacity ?? selectedStyleEffective.opacity ?? "1");
 
   const commitTagRename = useCallback(() => {
@@ -527,6 +735,11 @@ export function InspectorPanel({
     [addTagStyle, allTagOptions]
   );
 
+  const styleTagOptionLabel = useCallback((tag: string, create: boolean): string => {
+    if (create) return `Create ${tag}`;
+    return tag === DEFAULT_TAG_NAME ? "default" : tag;
+  }, []);
+
   const isInspectorTagSelected = useCallback(
     (tag: string): boolean => selectedNodeTags.includes(tag),
     [selectedNodeTags]
@@ -537,7 +750,7 @@ export function InspectorPanel({
     const selected = new Set(selectedNodeTags);
     return selectedNode.tags
       .map((tag, index) => ({ tag, index }))
-      .filter((entry) => selected.has(entry.tag))
+      .filter((entry) => entry.tag !== DEFAULT_TAG_NAME && selected.has(entry.tag))
       .map((entry) => entry.index);
   }, [selectedNode?.tags, selectedNodeTags]);
 
@@ -582,6 +795,67 @@ export function InspectorPanel({
 
           <label htmlFor="doc-bg">Background Color</label>
           <input id="doc-bg" type="color" value={safeColor(documentBackground)} onChange={(event) => setDocumentBackground(event.target.value)} disabled={isReadOnly} />
+
+          <label className="inspector-checkbox">
+            <input
+              type="checkbox"
+              data-testid="doc-hide-tag-preview"
+              checked={Boolean(documentState?.hideTagPreview)}
+              onChange={(event) => setDocumentViewSetting("hideTagPreview", event.target.checked)}
+              disabled={isReadOnly}
+            />
+            Hide Tag Preview
+          </label>
+          <label className="inspector-checkbox">
+            <input
+              type="checkbox"
+              data-testid="doc-hide-text-preview"
+              checked={Boolean(documentState?.hideTextPreview)}
+              onChange={(event) => setDocumentViewSetting("hideTextPreview", event.target.checked)}
+              disabled={isReadOnly}
+            />
+            Hide Text Preview
+          </label>
+          <label className="inspector-checkbox">
+            <input
+              type="checkbox"
+              data-testid="doc-hide-resize-corner"
+              checked={Boolean(documentState?.hideResizeCorner)}
+              onChange={(event) => setDocumentViewSetting("hideResizeCorner", event.target.checked)}
+              disabled={isReadOnly}
+            />
+            Hide Resize Corner
+          </label>
+          <label className="inspector-checkbox">
+            <input
+              type="checkbox"
+              data-testid="doc-style-tag-previews"
+              checked={Boolean(documentState?.styleTagPreviews)}
+              onChange={(event) => setDocumentViewSetting("styleTagPreviews", event.target.checked)}
+              disabled={isReadOnly}
+            />
+            Style Tag Previews
+          </label>
+          <label className="inspector-checkbox">
+            <input
+              type="checkbox"
+              data-testid="doc-show-multiple-emoji"
+              checked={Boolean(documentState?.showMultipleEmoji)}
+              onChange={(event) => setDocumentViewSetting("showMultipleEmoji", event.target.checked)}
+              disabled={isReadOnly}
+            />
+            Show Multiple Emoji
+          </label>
+          <label className="inspector-checkbox">
+            <input
+              type="checkbox"
+              data-testid="doc-show-line-breaks-in-text-preview"
+              checked={Boolean(documentState?.showLineBreaksInTextPreview)}
+              onChange={(event) => setDocumentViewSetting("showLineBreaksInTextPreview", event.target.checked)}
+              disabled={isReadOnly}
+            />
+            Show Line Breaks in Text Preview
+          </label>
         </section>
       ) : null}
 
@@ -589,178 +863,341 @@ export function InspectorPanel({
         <section className="inspector-section" data-testid="inspector-node">
           {selectedNode ? (
             <>
-              <textarea
-                data-testid="inspector-title"
-                className="title-area"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                data-gramm="false"
-                value={selectedNode.title}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  const caret = event.currentTarget.selectionStart ?? value.length;
+              <NodeEditorSurface
+                className="inspector-node-editor-surface"
+                title={selectedNode.title}
+                titleTestId="inspector-title"
+                titleClassName="title-area title-area-inline"
+                titleDisplayClassName="title-area-display"
+                titleEditing={inspectorTitleEditing}
+                titleAutoFocus={inspectorTitleEditing}
+                onTitleDisplayClick={() => setInspectorTitleEditing(true)}
+                onTitleChange={(value, caret, element) => {
                   const query = findTagQuery(value, caret);
                   setNodeTagQuery(query ? { field: "title", ...query } : null);
-                  setNodeTagAnchor(query ? textareaCaretClientRect(event.currentTarget, caret) : null);
+                  setNodeTagAnchor(query ? textareaCaretClientRect(element, caret) : null);
                   setNodeTitle(selectedNode.id, value);
                 }}
-                onKeyDown={(event) => {
+                onTitleKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setInspectorTitleEditing(false);
+                    return;
+                  }
                   if (event.key === "Tab" && !event.shiftKey) {
                     event.preventDefault();
                     if (nodeTagQuery?.field === "title") {
                       const next = commitNodeTagFromField("title", selectedNode.title, event.key);
                       setNodeTitle(selectedNode.id, next);
                     }
+                    setInspectorTitleEditing(false);
                     onRequestBodyFocus?.();
                     return;
                   }
-                  onNodeTextKeyDown("title", event, selectedNode.title);
+                  onNodeTextKeyDown("title", event as unknown as MarkdownBodyKeyEvent, selectedNode.title);
                 }}
-                onBlur={() => {
-                  let nextTitle = selectedNode.title;
+                onTitleBlur={(value) => {
+                  let nextTitle = value;
                   if (nodeTagQuery?.field === "title") {
-                    nextTitle = commitNodeTagFromField("title", selectedNode.title);
+                    nextTitle = commitNodeTagFromField("title", value);
                   }
                   setNodeTagAnchor(null);
                   const trimmed = nextTitle.trim();
-                  if (trimmed !== nextTitle) {
-                    setNodeTitle(selectedNode.id, trimmed);
-                  } else if (nodeTagQuery?.field === "title") {
-                    setNodeTitle(selectedNode.id, nextTitle);
-                  }
+                  setNodeTitle(selectedNode.id, trimmed);
+                  setInspectorTitleEditing(false);
                 }}
-                disabled={isReadOnly}
-                style={{
+                titleStyle={{
                   textAlign: normalizeTextAlign(selectedNodeStyleEffective.titleJustification),
                   fontFamily: selectedNodeStyleEffective.titleFont ?? selectedNodeStyleEffective.font ?? "inherit",
-                  fontSize: selectedNodeStyleEffective.titleFontSize
-                    ? `${selectedNodeStyleEffective.titleFontSize}px`
-                    : undefined
+                  fontSize: `${INSPECTOR_TITLE_FONT_SIZE_PX}px`,
+                  lineHeight: 1.24
                 }}
-              />
-
-              <MarkdownBodyEditor
-                ref={bodyEditorRef}
-                testId="inspector-body"
-                className="body-area"
-                value={selectedNode.body}
-                onChange={(value, caret) => {
+                titleDisplayStyle={{
+                  textAlign: normalizeTextAlign(selectedNodeStyleEffective.titleJustification),
+                  fontFamily: selectedNodeStyleEffective.titleFont ?? selectedNodeStyleEffective.font ?? "inherit",
+                  fontSize: `${INSPECTOR_TITLE_FONT_SIZE_PX}px`,
+                  lineHeight: 1.24
+                }}
+                body={selectedNode.body}
+                bodyEditorRef={bodyEditorRef}
+                bodyTestId="inspector-body"
+                bodyClassName="node-body-popover-editor body-area"
+                onBodyChange={(value, caret) => {
                   const query = findTagQuery(value, caret);
                   setNodeTagQuery(query ? { field: "body", ...query } : null);
                   setNodeTagAnchor(query ? bodyEditorRef.current?.getCursorClientRect(caret) ?? null : null);
                   setNodeBody(selectedNode.id, value);
                 }}
-                onKeyDown={(event, currentText) => onNodeTextKeyDown("body", event, currentText)}
-                onBlur={(currentText) => {
+                onBodyKeyDown={(event, currentText) => onNodeTextKeyDown("body", event, currentText)}
+                onBodyBlur={(currentText) => {
                   let nextBody = currentText;
                   if (nodeTagQuery?.field === "body") {
                     nextBody = commitNodeTagFromField("body", currentText);
                   }
                   setNodeTagAnchor(null);
-                  const trimmed = nextBody.trim();
-                  if (trimmed !== nextBody) {
-                    setNodeBody(selectedNode.id, trimmed);
-                  } else if (nodeTagQuery?.field === "body") {
-                    setNodeBody(selectedNode.id, nextBody);
-                  }
+                  setNodeBody(selectedNode.id, nextBody.trim());
                 }}
                 disabled={isReadOnly}
-                style={{
+                bodyStyle={{
                   fontFamily:
                     selectedNodeStyleEffective.textFont ??
                     selectedNodeStyleEffective.titleFont ??
                     selectedNodeStyleEffective.font ??
                     "inherit"
                 }}
-              />
-
-              {nodeTagQuery ? (
-                <div
-                  className="tag-suggest-popover tag-suggest-inline"
-                  data-testid="tag-suggestions-inspector"
-                  onWheelCapture={(event) => {
-                    event.stopPropagation();
-                  }}
-                  style={
-                    nodeTagAnchor
-                      ? {
-                          left: nodeTagAnchor.left,
-                          top: nodeTagAnchor.top + nodeTagAnchor.height + 4
-                        }
-                      : undefined
-                  }
-                >
-                  {(nodeTagOptions.length > 0 ? nodeTagOptions : [`#${nodeTagQuery.query}`]).map((tag, index) => (
-                    <button
-                      type="button"
-                      key={tag}
-                      className={`${index === nodeTagIndex ? "active" : ""}${nodeTagCreateTag === tag ? " create-option" : ""}`}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        const next = commitNodeTagFromField(nodeTagQuery.field, nodeTagQuery.field === "title" ? selectedNode.title : selectedNode.body);
-                        if (nodeTagQuery.field === "title") setNodeTitle(selectedNode.id, next);
-                        else setNodeBody(selectedNode.id, next);
+                overlay={
+                  nodeTagQuery ? (
+                    <div
+                      className="tag-suggest-popover tag-suggest-inline"
+                      data-testid="tag-suggestions-inspector"
+                      onWheelCapture={(event) => {
+                        event.stopPropagation();
                       }}
-                    >
-                      {nodeTagCreateTag === tag ? `Create ${tag}` : tag}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-
-              <div className="inspector-node-tags-row" data-testid="inspector-node-tags">
-                {(selectedNode.tags ?? []).map((tag, index) => (
-                  <span
-                    key={`${selectedNode.id}-${tag}-${index}`}
-                    data-inspector-tag-index={index}
-                    className={`tag-chip${isInspectorTagSelected(tag) ? " selected" : ""}${inspectorAnimatedTag === tag ? " animate-in" : ""}${inspectorTagShiftClass(index)}`}
-                    style={
-                      isInspectorTagSelected(tag)
-                        ? {
-                            background: inspectorChipTheme.selectedBg,
-                            borderColor: inspectorChipTheme.selectedBorder,
-                            color: inspectorChipTheme.selectedText
-                          }
-                        : {
-                            background: inspectorChipTheme.bg,
-                            borderColor: inspectorChipTheme.border,
-                            color: inspectorChipTheme.text
-                          }
-                    }
-                    onClick={(event) => {
-                      window.dispatchEvent(new CustomEvent<string>(TAG_SELECTION_SURFACE_EVENT, { detail: "inspector" }));
-                      if (event.shiftKey || event.metaKey || event.ctrlKey) {
-                        setSelectedNodeTags((current) => (current.includes(tag) ? current.filter((entry) => entry !== tag) : [...current, tag]));
-                        return;
+                      style={
+                        nodeTagAnchor
+                          ? {
+                              left: nodeTagAnchor.left,
+                              top: nodeTagAnchor.top + nodeTagAnchor.height + 4
+                            }
+                          : undefined
                       }
-                      setSelectedNodeTags([tag]);
-                    }}
-                    onDoubleClick={() => {
-                      setSelectedTag(tag);
-                      onTabChange("tags");
-                    }}
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      const movingIndices = isInspectorTagSelected(tag) && selectedInspectorTagIndices.length > 1 ? selectedInspectorTagIndices : [index];
-                      pendingNodeTagDragRef.current = {
-                        fromIndex: index,
-                        movingIndices,
-                        tag,
-                        startClientX: event.clientX,
-                        startClientY: event.clientY
-                      };
-                    }}
-                    onPointerUp={(event) => {
-                      pendingNodeTagDragRef.current = null;
-                      commitInspectorTagDragFromPoint(event.clientX, event.clientY);
-                    }}
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
+                    >
+                      {(nodeTagOptions.length > 0 ? nodeTagOptions : [`#${nodeTagQuery.query}`]).map((tag, index) => (
+                        <button
+                          type="button"
+                          key={tag}
+                          className={`${index === nodeTagIndex ? "active" : ""}${nodeTagCreateTag === tag ? " create-option" : ""}`}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            const next = commitNodeTagFromField(
+                              nodeTagQuery.field,
+                              nodeTagQuery.field === "title" ? selectedNode.title : selectedNode.body
+                            );
+                            if (nodeTagQuery.field === "title") setNodeTitle(selectedNode.id, next);
+                            else setNodeBody(selectedNode.id, next);
+                          }}
+                        >
+                          {nodeTagCreateTag === tag ? `Create ${tag}` : tag}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null
+                }
+                footer={
+                  <div className="inspector-node-tags-block" data-testid="inspector-node-tags" ref={styleExplanationRef}>
+                    <div className="node-style-explain-toolbar">
+                      <div className="inspector-node-tags-row">
+                      {visibleSelectedNodeTagEntries.map(({ tag, rawIndex }) => (
+                        <span
+                          key={`${selectedNode.id}-${tag}-${rawIndex}`}
+                          data-inspector-tag-index={rawIndex}
+                    className={`tag-chip node-tag-popover-chip${isInspectorTagSelected(tag) ? " selected" : ""}${inspectorAnimatedTag === tag ? " animate-in" : ""}${inspectorTagShiftClass(rawIndex)}`}
+                      style={
+                        styleTagPreviews
+                        ? styleTagPreviewChipStyle(
+                            tag,
+                            isInspectorTagSelected(tag),
+                            rawStyleByTag,
+                            defaultStyleProps,
+                            selectedNodeStyleEffective,
+                            inspectorChipTheme
+                          )
+                        : isInspectorTagSelected(tag)
+                          ? {
+                              background: inspectorChipTheme.selectedBg,
+                              borderColor: inspectorChipTheme.selectedBorder,
+                              color: inspectorChipTheme.selectedText
+                            }
+                          : {
+                              background: inspectorChipTheme.bg,
+                              borderColor: inspectorChipTheme.border,
+                              color: inspectorChipTheme.text
+                            }
+                    }
+                          onClick={(event) => {
+                            if ((event.target as HTMLElement).closest(".node-tag-popover-chip-remove")) return;
+                            window.dispatchEvent(new CustomEvent<string>(TAG_SELECTION_SURFACE_EVENT, { detail: "inspector" }));
+                            if (event.shiftKey || event.metaKey || event.ctrlKey) {
+                              setSelectedNodeTags((current) =>
+                                current.includes(tag) ? current.filter((entry) => entry !== tag) : [...current, tag]
+                              );
+                              return;
+                            }
+                            setSelectedNodeTags([tag]);
+                          }}
+                          onDoubleClick={() => {
+                            setSelectedTag(tag);
+                            onTabChange("tags");
+                          }}
+                          onMouseDown={(event) => {
+                            if ((event.target as HTMLElement).closest(".node-tag-popover-chip-remove")) return;
+                            event.preventDefault();
+                            const movingIndices =
+                              isInspectorTagSelected(tag) && selectedInspectorTagIndices.length > 1 ? selectedInspectorTagIndices : [rawIndex];
+                            pendingNodeTagDragRef.current = {
+                              fromIndex: rawIndex,
+                              movingIndices,
+                              tag,
+                              startClientX: event.clientX,
+                              startClientY: event.clientY
+                            };
+                          }}
+                          onPointerUp={(event) => {
+                            pendingNodeTagDragRef.current = null;
+                            commitInspectorTagDragFromPoint(event.clientX, event.clientY);
+                          }}
+                        >
+                          <span>{tagChipLabel(tag, resolvedStyleByTag, styleTagPreviews)}</span>
+                          <button
+                            type="button"
+                            className="node-tag-popover-chip-remove"
+                            onPointerDown={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              removeTagFromNode(selectedNode.id, tag);
+                            }}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                            }}
+                            aria-label={`Remove ${tag}`}
+                          >
+                            x
+                          </button>
+                        </span>
+                      ))}
+                      </div>
+                          <button
+                            type="button"
+                            className={`node-style-explain-button${styleExplanationOpen ? " active" : ""}`}
+                            data-testid="inspector-node-explain-button"
+                            aria-label="Show style sources"
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              setStyleExplanationAnchor(computeStyleExplanationAnchor(rect));
+                              setStyleExplanationOpen((value) => !value);
+                            }}
+                          >
+                            ?
+                          </button>
+                    </div>
+                    {styleExplanationOpen ? (
+                      <div
+                        className="node-style-explain-popover"
+                        data-testid="inspector-node-explain-panel"
+                        ref={styleExplanationPopoverRef}
+                        style={styleExplanationAnchor ? { left: styleExplanationAnchor.left, top: styleExplanationAnchor.top } : undefined}
+                      >
+                        {selectedNodeStyleExplanation.length > 0 ? (
+                          selectedNodeStyleExplanation.map((entry) => (
+                            <div key={entry.label} className="inspector-node-explain-row">
+                              <span className="inspector-node-explain-label">{entry.label}</span>
+                              <div className="inspector-node-explain-sources">
+                                {entry.tags.map((tag) => (
+                                  <button
+                                    key={`${entry.label}-${tag}`}
+                                    type="button"
+                                    className="inspector-node-explain-tag"
+                                    onClick={() => {
+                                      setStyleExplanationOpen(false);
+                                      setSelectedTag(tag);
+                                      onTabChange("tags");
+                                    }}
+                                  >
+                                    {tag}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <div className="inspector-node-explain-empty">All current node styling is falling back to the default style.</div>
+                        )}
+                      </div>
+                    ) : null}
+                    <div className="node-tag-popover-input-wrap inspector-tag-input-wrap">
+                      <span className="node-tag-popover-input-prefix" aria-hidden="true">
+                        #
+                      </span>
+                      <input
+                        className="node-tag-input"
+                        data-testid="inspector-tag-input"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        data-gramm="false"
+                        placeholder="Select or create tags"
+                        value={inspectorTagInput}
+                        onFocus={() => setInspectorTagInputFocused(true)}
+                        onBlur={() => {
+                          window.setTimeout(() => setInspectorTagInputFocused(false), 0);
+                        }}
+                        onChange={(event) => {
+                          setInspectorTagInput(event.currentTarget.value.replace(/^#+/, ""));
+                          setInspectorTagInputIndex(0);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            if (inspectorTagInputOptions.length > 0) {
+                              setInspectorTagInputIndex((value) => (value + 1) % inspectorTagInputOptions.length);
+                            }
+                            return;
+                          }
+                          if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            if (inspectorTagInputOptions.length > 0) {
+                              setInspectorTagInputIndex(
+                                (value) => (value - 1 + inspectorTagInputOptions.length) % inspectorTagInputOptions.length
+                              );
+                            }
+                            return;
+                          }
+                          if (event.key === "Enter" || event.key === "Tab" || event.key === " ") {
+                            event.preventDefault();
+                            commitInspectorInputTag();
+                          }
+                        }}
+                      />
+                      {inspectorTagInputFocused ? (
+                        <div className="tag-suggest-popover inspector-tag-suggest inspector-tag-suggest-input" data-testid="inspector-tag-options">
+                          {inspectorTagInputOptions.length > 0 ? (
+                            inspectorTagInputOptions.map((tag, index) => {
+                              const isCreate = normalizeTag(inspectorTagInput) === tag && !allTagOptions.includes(tag);
+                              return (
+                                <button
+                                  type="button"
+                                  key={tag}
+                                  className={`${index === inspectorTagInputIndex ? "active" : ""}${isCreate ? " create-option" : ""}`}
+                                  onMouseEnter={() => {
+                                    setInspectorTagInputIndex(index);
+                                  }}
+                                  onMouseDown={(event) => {
+                                    event.preventDefault();
+                                    commitInspectorInputTag(index);
+                                  }}
+                                >
+                                  {isCreate ? `Create ${tag}` : tag}
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <div className="node-tag-popover-empty">No matching tags</div>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                }
+              />
               {draggingNodeTag ? (
                 <div
                   className="tag-chip tag-chip-drag-ghost"
@@ -819,6 +1256,7 @@ export function InspectorPanel({
                     #
                   </span>
                   <input
+                    className="node-tag-input"
                     ref={styleTagInputRef}
                     data-testid="style-tag-input"
                     type="text"
@@ -878,15 +1316,20 @@ export function InspectorPanel({
                 >
                   {styleTagOptions.length > 0 ? (
                     styleTagOptions.map((option, index) => (
-                      <button
-                        key={`${option.tag}-${option.create ? "create" : "existing"}`}
-                        type="button"
-                        className={index === styleTagIndex ? "active" : ""}
-                        data-testid={index === styleTagIndex ? "style-tag-option-active" : undefined}
-                        onClick={() => commitStyleTagSelection(option.tag)}
-                      >
-                        {option.create ? `Create ${option.tag}` : option.tag}
-                      </button>
+                      <Fragment key={`${option.tag}-${option.create ? "create" : "existing"}`}>
+                        {index === 1 ? <div className="style-tag-options-divider" aria-hidden="true" /> : null}
+                        <button
+                          type="button"
+                          className={index === styleTagIndex ? "active" : ""}
+                          data-testid={index === styleTagIndex ? "style-tag-option-active" : undefined}
+                          onClick={() => commitStyleTagSelection(option.tag)}
+                        >
+                          <span>{styleTagOptionLabel(option.tag, option.create)}</span>
+                          {!option.create && option.tag !== DEFAULT_TAG_NAME && !tagsInUse.has(option.tag) ? (
+                            <span className="style-tag-option-unused">unused</span>
+                          ) : null}
+                        </button>
+                      </Fragment>
                     ))
                   ) : (
                     <div className="node-tag-popover-empty">No tags</div>
@@ -1053,6 +1496,25 @@ export function InspectorPanel({
             ))}
           </datalist>
 
+          <label htmlFor="tag-title-font-color">Title Font Color</label>
+          <div className={`row-inline ${!isDefaultTag && !hasOwn("titleColor") ? "inherited" : ""}`}>
+            <input
+              id="tag-title-font-color"
+              data-testid="style-prop-title-color"
+              type="color"
+              value={safeColor(selectedStyleOwn.titleColor ?? selectedStyleOwn.color ?? selectedStyleEffective.titleColor ?? selectedStyleEffective.color)}
+              onChange={(event) => setStyleProp(selectedTag, "titleColor", event.target.value)}
+              disabled={isReadOnly}
+            />
+            {hasOwn("titleColor") ? (
+              <button type="button" onClick={() => setStyleProp(selectedTag, "titleColor", "")} disabled={isReadOnly || isDefaultTag}>
+                clear
+              </button>
+            ) : (
+              <span />
+            )}
+          </div>
+
           <label htmlFor="tag-text-font">Text Font</label>
           <select
             id="tag-text-font"
@@ -1082,6 +1544,25 @@ export function InspectorPanel({
               <option key={size} value={size} />
             ))}
           </datalist>
+
+          <label htmlFor="tag-text-font-color">Text Font Color</label>
+          <div className={`row-inline ${!isDefaultTag && !hasOwn("color") ? "inherited" : ""}`}>
+            <input
+              id="tag-text-font-color"
+              data-testid="style-prop-text-color"
+              type="color"
+              value={safeColor(selectedStyleOwn.color ?? selectedStyleEffective.color)}
+              onChange={(event) => setStyleProp(selectedTag, "color", event.target.value)}
+              disabled={isReadOnly}
+            />
+            {hasOwn("color") ? (
+              <button type="button" onClick={() => setStyleProp(selectedTag, "color", "")} disabled={isReadOnly || isDefaultTag}>
+                clear
+              </button>
+            ) : (
+              <span />
+            )}
+          </div>
 
           <label htmlFor="tag-title-justification">Title Justification</label>
           <select
@@ -1162,15 +1643,58 @@ export function InspectorPanel({
             <option value="double">double</option>
           </select>
 
-          <label htmlFor="tag-sticker">Sticker</label>
-          <select id="tag-sticker" value={selectedStyleOwn.sticker ?? ""} onChange={(event) => setStyleProp(selectedTag, "sticker", event.target.value)} disabled={isReadOnly}>
-            {!isDefaultTag ? <option value="">inherit</option> : null}
-            {STICKER_OPTIONS.map((emoji) => (
-              <option key={emoji || "none"} value={emoji}>
-                {emoji || "none"}
-              </option>
-            ))}
-          </select>
+          <label htmlFor="tag-sticker">Emoji</label>
+          <div className={`emoji-picker-row ${!isDefaultTag && !hasOwn("sticker") ? "inherited" : ""}`}>
+            <input
+              id="tag-sticker"
+              data-testid="style-prop-emoji"
+              value={selectedStyleOwn.sticker ?? ""}
+              placeholder={!isDefaultTag ? "inherit or select emoji" : "Select emoji"}
+              title="Select an emoji from the picker."
+              readOnly
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                if (!emojiPickerOpen) {
+                  updateEmojiPickerAnchor((event.currentTarget as HTMLInputElement).getBoundingClientRect());
+                }
+                setEmojiPickerOpen((value) => !value);
+              }}
+              disabled={isReadOnly}
+            />
+            <div className="row-actions">
+              <button
+                ref={emojiPickerButtonRef}
+                type="button"
+                className={`emoji-picker-button${emojiPickerOpen ? " active" : ""}`}
+                data-testid="style-prop-emoji-picker"
+                onClick={(event) => {
+                  if (!emojiPickerOpen) {
+                    updateEmojiPickerAnchor(event.currentTarget.getBoundingClientRect());
+                  }
+                  setEmojiPickerOpen((value) => !value);
+                }}
+                disabled={isReadOnly}
+                aria-label="Open emoji picker"
+              >
+                😀
+              </button>
+              {hasOwn("sticker") ? (
+                <button type="button" onClick={() => setStyleProp(selectedTag, "sticker", "")} disabled={isReadOnly || isDefaultTag}>
+                  clear
+                </button>
+              ) : null}
+            </div>
+            {emojiPickerOpen && emojiPickerAnchor ? (
+              <div
+                ref={emojiPickerPopoverRef}
+                className="emoji-picker-popover"
+                data-testid="style-prop-emoji-popover"
+                style={{ left: emojiPickerAnchor.left, top: emojiPickerAnchor.top, width: emojiPickerAnchor.width }}
+              >
+                <div ref={emojiPickerMountRef} className="emoji-picker-host" />
+              </div>
+            ) : null}
+          </div>
         </section>
       ) : null}
 
@@ -1213,21 +1737,132 @@ function normalizeTextAlign(value: string | undefined): "left" | "center" | "rig
 }
 
 function resolveNodeStyleProps(node: MncNode, styles: Array<{ name: string; props: Record<string, string> }>): Record<string, string> {
-  const byTag = new Map<string, Record<string, string>>();
-  for (const style of styles) {
-    if (!style.name.startsWith("#")) continue;
-    byTag.set(style.name, { ...(byTag.get(style.name) ?? {}), ...style.props });
-  }
+  const rawByTag = resolveRawStylePropsByTag(styles);
+  const byTag = resolveStylePropsByTag(styles);
 
   const resolved: Record<string, string> = {};
   Object.assign(resolved, DEFAULT_TAG_STYLE_PROPS, byTag.get(DEFAULT_TAG_NAME) ?? {});
   const effectiveTags = effectiveNodeTags(node);
   const tags = effectiveTags.length > 0 ? effectiveTags : [DEFAULT_TAG_NAME];
   for (let i = tags.length - 1; i >= 0; i -= 1) {
-    const props = byTag.get(tags[i]);
-    if (props) Object.assign(resolved, props);
+    const tag = tags[i];
+    if (tag === DEFAULT_TAG_NAME) continue;
+    const props = rawByTag.get(tag);
+    if (!props) continue;
+    for (const [key, value] of Object.entries(props)) {
+      if (!isExplicitStyleValue(value)) continue;
+      resolved[key] = value;
+    }
   }
   return resolved;
+}
+
+function resolveRawStylePropsByTag(styles: Array<{ name: string; props: Record<string, string> }>): Map<string, Record<string, string>> {
+  const byTag = new Map<string, Record<string, string>>();
+  for (const style of styles) {
+    if (!style.name.startsWith("#")) continue;
+    byTag.set(style.name, { ...(byTag.get(style.name) ?? {}), ...style.props });
+  }
+  return byTag;
+}
+
+function resolveStylePropsByTag(styles: Array<{ name: string; props: Record<string, string> }>): Map<string, Record<string, string>> {
+  const rawByTag = resolveRawStylePropsByTag(styles);
+  const byTag = new Map<string, Record<string, string>>();
+  const defaults = { ...DEFAULT_TAG_STYLE_PROPS, ...(rawByTag.get(DEFAULT_TAG_NAME) ?? {}) };
+  byTag.set(DEFAULT_TAG_NAME, defaults);
+  for (const [tag, props] of rawByTag) {
+    const resolved = { ...defaults };
+    for (const [key, value] of Object.entries(props)) {
+      if (!isExplicitStyleValue(value)) continue;
+      resolved[key] = value;
+    }
+    byTag.set(tag, resolved);
+  }
+  return byTag;
+}
+
+function isExplicitStyleValue(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 && normalized !== "default";
+}
+
+function parseHexColor(value: string | undefined): { r: number; g: number; b: number } | null {
+  if (!value || value === "transparent") return null;
+  if (!/^#[0-9a-fA-F]{6}$/.test(value)) return null;
+  return {
+    r: Number.parseInt(value.slice(1, 3), 16),
+    g: Number.parseInt(value.slice(3, 5), 16),
+    b: Number.parseInt(value.slice(5, 7), 16)
+  };
+}
+
+function relativeLuminance(color: { r: number; g: number; b: number }): number {
+  return (0.299 * color.r + 0.587 * color.g + 0.114 * color.b) / 255;
+}
+
+function contrastRatio(a: string | undefined, b: string | undefined): number {
+  const ca = parseHexColor(a);
+  const cb = parseHexColor(b);
+  if (!ca || !cb) return 99;
+  const l1 = relativeLuminance(ca);
+  const l2 = relativeLuminance(cb);
+  const high = Math.max(l1, l2);
+  const low = Math.min(l1, l2);
+  return (high + 0.05) / (low + 0.05);
+}
+
+function styleTagPreviewChipStyle(
+  tag: string,
+  selected: boolean,
+  rawByTag: Map<string, Record<string, string>>,
+  defaultStyleProps: Record<string, string>,
+  winningNodeStyle: Record<string, string>,
+  fallbackTheme: ReturnType<typeof chipThemeForNodeFill>
+): CSSProperties {
+  const tagRaw = rawByTag.get(tag) ?? {};
+  const resolvePreviewValue = (key: string): string | undefined => {
+    const own = tagRaw[key];
+    if (!isExplicitStyleValue(own)) {
+      return winningNodeStyle[key];
+    }
+    return own;
+  };
+
+  const resolvedBg = resolvePreviewValue("bg");
+  const resolvedBorderColor = resolvePreviewValue("border");
+  const resolvedBorderStyle = resolvePreviewValue("borderStyle");
+  const resolvedTitleFont = resolvePreviewValue("titleFont");
+  const resolvedTitleColor = resolvePreviewValue("titleColor") ?? resolvePreviewValue("color");
+
+  const bg = resolvedBg && resolvedBg !== "transparent" ? resolvedBg : fallbackTheme.bg;
+  const borderColor = resolvedBorderColor && resolvedBorderColor !== "transparent" ? resolvedBorderColor : fallbackTheme.border;
+  const requestedBorderStyle = resolvedBorderStyle && resolvedBorderStyle.trim().length > 0 ? resolvedBorderStyle : "solid";
+  const borderStyle = ["solid", "dashed", "dotted", "double"].includes(requestedBorderStyle) ? requestedBorderStyle : "solid";
+  const fontFamily = resolvedTitleFont && resolvedTitleFont.trim().length > 0 ? resolvedTitleFont : "inherit";
+  const desiredTextColor =
+    resolvedTitleColor && /^#[0-9a-fA-F]{6}$/.test(resolvedTitleColor) ? resolvedTitleColor : fallbackTheme.text;
+  const textColor = contrastRatio(bg, desiredTextColor) < 2.8 ? fallbackTheme.text : desiredTextColor;
+  return {
+    background: selected ? (bg === fallbackTheme.bg ? fallbackTheme.selectedBg : bg) : bg,
+    borderColor,
+    borderStyle,
+    color: textColor,
+    fontFamily,
+    boxShadow: selected ? "inset 0 0 0 2px #2563eb" : undefined
+  };
+}
+
+function resolvedStickerForTag(resolvedByTag: Map<string, Record<string, string>>, tag: string): string {
+  const sticker = resolvedByTag.get(tag)?.sticker?.trim() ?? "";
+  return sticker.length > 0 ? sticker : "";
+}
+
+function tagChipLabel(tag: string, resolvedByTag: Map<string, Record<string, string>>, styleTagPreviews: boolean): string {
+  if (!styleTagPreviews) return tag;
+  const sticker = resolvedStickerForTag(resolvedByTag, tag);
+  return sticker ? `${sticker} ${tag}` : tag;
 }
 
 function clamp(value: number, min: number, max: number): number {

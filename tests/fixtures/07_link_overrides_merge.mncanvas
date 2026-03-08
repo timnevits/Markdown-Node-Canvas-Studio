@@ -1,4 +1,4 @@
-# tests/fixtures/07_link_overrides_merge.mnc.md
+# tests/fixtures/07_link_overrides_merge.mncanvas
 # Purpose: Link overrides merge with derived edges; later overrides win per key.
 # Expected:
 # - Derived edge A01 -> A02 exists from inline link

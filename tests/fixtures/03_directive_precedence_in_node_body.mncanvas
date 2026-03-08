@@ -1,4 +1,4 @@
-# tests/fixtures/03_directive_precedence_in_node_body.mnc.md
+# tests/fixtures/03_directive_precedence_in_node_body.mncanvas
 # Purpose: Inside node bodies, only unescaped "== " starts a new block.
 #          "- link:" and "- rule:" must remain Markdown text within a node body.
 # Expected:

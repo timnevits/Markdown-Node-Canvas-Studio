@@ -1,4 +1,4 @@
-# tests/fixtures/22_undefined_tag_noop.mnc.md
+# tests/fixtures/22_undefined_tag_noop.mncanvas
 # Purpose: Undefined tags are valid no-ops.
 # Expected: PASS
 # Expected:

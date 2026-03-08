@@ -57,6 +57,47 @@ test("style inspector edits tag style and live-updates node appearance", async (
   expect(visual.borderRadius).toBe("12px");
 });
 
+test("style inspector title and text font colors apply to node previews", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByTestId("inspector-mode-style").click();
+  await chooseStyleTag(page, "#paint");
+  await page.getByTestId("style-prop-title-color").fill("#1122cc");
+  await page.getByTestId("style-prop-text-color").fill("#cc3311");
+
+  await page.evaluate(() => {
+    const state = window.__MNC_STORE__?.getState();
+    if (!state) return;
+    const nextDoc = {
+      ...state.doc,
+      nodes: state.doc.nodes.map((node) =>
+        node.id === "n0001"
+          ? {
+              ...node,
+              body: "Body preview",
+              width: 240,
+              height: 140,
+              tags: ["#paint"]
+            }
+          : node
+      )
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc });
+  });
+
+  const visual = await page.evaluate(() => {
+    const title = document.querySelector('[data-testid="node-n0001"] .canvas-node-title') as HTMLElement | null;
+    const body = document.querySelector('[data-testid="node-body-n0001"]') as HTMLElement | null;
+    return {
+      titleColor: title ? getComputedStyle(title).color : null,
+      bodyColor: body ? getComputedStyle(body).color : null
+    };
+  });
+
+  expect(visual.titleColor).toContain("17, 34, 204");
+  expect(visual.bodyColor).toContain("204, 51, 17");
+});
+
 test("default tag style applies when node has no explicit tags", async ({ page }) => {
   await page.goto("/");
 
@@ -140,6 +181,194 @@ test("typing hashtag text does not apply style until it is committed as a tag ch
     return node ? getComputedStyle(node).backgroundColor : null;
   });
   expect(bg).toContain("221, 255, 136");
+});
+
+test("default sentinel does not block later tag textFont overrides", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const styleNames = new Set((store.doc.styles ?? []).map((style) => style.name));
+    const extraStyles = [
+      styleNames.has("#alpha") ? null : { name: "#alpha", props: { textFont: "default" } },
+      styleNames.has("#beta") ? null : { name: "#beta", props: { textFont: "Monaco" } }
+    ].filter(Boolean);
+    window.__MNC_STORE__?.setState({
+      doc: {
+        ...store.doc,
+        styles: [...(store.doc.styles ?? []), ...extraStyles],
+        nodes: store.doc.nodes.map((node) =>
+          node.id === "n0001"
+            ? {
+                ...node,
+                body: "Body preview",
+                width: 220,
+                height: 120,
+                tags: ["#alpha", "#beta"]
+              }
+            : node
+        )
+      }
+    });
+  });
+
+  const fontFamily = await page.getByTestId("node-body-n0001").evaluate((element) => window.getComputedStyle(element).fontFamily);
+  expect(fontFamily.toLowerCase()).toContain("monaco");
+});
+
+test("document emoji toggle controls node title emoji count and style preview chips show emoji", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const styleNames = new Set((store.doc.styles ?? []).map((style) => style.name));
+    const extraStyles = [
+      styleNames.has("#alpha") ? null : { name: "#alpha", props: { sticker: "📌" } },
+      styleNames.has("#beta") ? null : { name: "#beta", props: { sticker: "✅" } }
+    ].filter(Boolean);
+    window.__MNC_STORE__?.setState({
+      doc: {
+        ...store.doc,
+        styles: [...(store.doc.styles ?? []), ...extraStyles],
+        nodes: store.doc.nodes.map((node) =>
+          node.id === "n0001"
+            ? {
+                ...node,
+                title: "Emoji node",
+                width: 300,
+                height: 140,
+                tags: ["#alpha", "#beta"]
+              }
+            : node
+        )
+      }
+    });
+  });
+
+  await page.getByRole("tab", { name: "Document" }).click();
+  await page.getByTestId("doc-style-tag-previews").check();
+
+  let titleText = await page.getByTestId("node-n0001").locator(".canvas-node-title").textContent();
+  expect(titleText).toContain("📌 Emoji node");
+  expect(titleText).not.toContain("✅");
+
+  const firstChipText = await page.getByTestId("tag-chip-n0001-0").textContent();
+  const secondChipText = await page.getByTestId("tag-chip-n0001-1").textContent();
+  expect(firstChipText).toContain("📌 #alpha");
+  expect(secondChipText).toContain("✅ #beta");
+
+  await page.getByTestId("doc-show-multiple-emoji").check();
+  titleText = await page.getByTestId("node-n0001").locator(".canvas-node-title").textContent();
+  expect(titleText).toContain("📌 ✅ Emoji node");
+});
+
+test("emoji field is picker-only and clear removes the explicit emoji", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByTestId("inspector-mode-style").click();
+  await chooseStyleTag(page, "#emoji");
+  await expect(page.getByTestId("style-prop-emoji")).toHaveJSProperty("readOnly", true);
+
+  await page.evaluate(() => {
+    const state = window.__MNC_STORE__?.getState();
+    if (!state) return;
+    const styles = (state.doc.styles ?? []).map((style) =>
+      style.name === "#emoji" ? { ...style, props: { ...style.props, sticker: "📌" } } : style
+    );
+    window.__MNC_STORE__?.setState({
+      doc: {
+        ...state.doc,
+        styles
+      }
+    });
+  });
+
+  await page.evaluate(() => {
+    const state = window.__MNC_STORE__?.getState();
+    if (!state) return;
+    window.__MNC_STORE__?.setState({
+      doc: {
+        ...state.doc,
+        nodes: state.doc.nodes.map((node) =>
+          node.id === "n0001"
+            ? {
+                ...node,
+                title: "Pinned",
+                tags: ["#emoji"]
+              }
+            : node
+        )
+      }
+    });
+  });
+
+  await expect(page.getByTestId("node-n0001").locator(".canvas-node-title")).toContainText("📌 Pinned");
+  await page.getByRole("button", { name: "clear" }).click();
+  await expect(page.getByTestId("style-prop-emoji")).toHaveValue("");
+  await expect(page.getByTestId("node-n0001").locator(".canvas-node-title")).toHaveText("Pinned");
+});
+
+test("emoji field click opens the emoji-mart popover", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByTestId("inspector-mode-style").click();
+  await chooseStyleTag(page, "#emoji");
+  await page.getByTestId("style-prop-emoji").click();
+  await expect(page.getByTestId("style-prop-emoji-popover")).toBeVisible();
+  await expect(page.locator('[data-testid="style-prop-emoji-popover"] em-emoji-picker')).toHaveCount(1);
+  const popoverBackground = await page
+    .getByTestId("style-prop-emoji-popover")
+    .evaluate((element) => window.getComputedStyle(element).backgroundColor);
+  const popoverOpacity = await page
+    .getByTestId("style-prop-emoji-popover")
+    .evaluate((element) => window.getComputedStyle(element).opacity);
+  expect(popoverBackground).not.toBe("rgba(0, 0, 0, 0)");
+  expect(popoverOpacity).toBe("1");
+});
+
+test("style preview chip keeps its own explicit title font even when another tag wins on the node", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const styleNames = new Set((store.doc.styles ?? []).map((style) => style.name));
+    const extraStyles = [
+      styleNames.has("#cat") ? null : { name: "#cat", props: { titleFont: "Georgia", bg: "#f5e6c8" } },
+      styleNames.has("#mono") ? null : { name: "#mono", props: { titleFont: "Monaco", bg: "#d9f99d" } }
+    ].filter(Boolean);
+    window.__MNC_STORE__?.setState({
+      doc: {
+        ...store.doc,
+        documentState: {
+          ...(store.doc.documentState ?? {}),
+          styleTagPreviews: true
+        },
+        styles: [...(store.doc.styles ?? []), ...extraStyles],
+        nodes: store.doc.nodes.map((node) =>
+          node.id === "n0001"
+            ? {
+                ...node,
+                tags: ["#mono", "#cat"]
+              }
+            : node
+        )
+      }
+    });
+  });
+
+  await page.getByTestId("node-n0001").dblclick();
+  await expect(page.getByTestId("node-body-popover-n0001")).toBeVisible();
+  const fontFamily = await page.evaluate(() => {
+    const chips = [...document.querySelectorAll<HTMLElement>('[data-testid="node-tag-popover-assigned-n0001"] .node-tag-popover-chip')];
+    const catChip = chips.find((chip) => chip.textContent?.includes("#cat"));
+    return catChip ? window.getComputedStyle(catChip).fontFamily : null;
+  });
+  expect(fontFamily).not.toBeNull();
+  if (!fontFamily) return;
+  expect(fontFamily.toLowerCase()).toContain("georgia");
 });
 
 test("leftmost node tag has precedence for overlapping style properties", async ({ page }) => {

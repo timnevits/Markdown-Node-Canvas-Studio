@@ -100,10 +100,10 @@ describe("app store", () => {
         return "= canvas: Any v0.2\n";
       }
       if (cmd === "choose_save_mnc_file") {
-        return "/tmp/any.mnc.md";
+        return "/tmp/any.mncanvas";
       }
       if (cmd === "save_mnc_file") {
-        return "/tmp/any.mnc.md";
+        return "/tmp/any.mncanvas";
       }
       return null;
     });
@@ -113,7 +113,7 @@ describe("app store", () => {
     expect(ok).toBe(true);
     expect(invoke).toHaveBeenCalledWith("choose_save_mnc_file", expect.anything());
     expect(invoke).toHaveBeenCalledWith("save_mnc_file", expect.anything());
-    expect(useAppStore.getState().currentFilePath).toBe("/tmp/any.mnc.md");
+    expect(useAppStore.getState().currentFilePath).toBe("/tmp/any.mncanvas");
   });
 
   it("aligns viewport to top-left-most node when loading a document", async () => {

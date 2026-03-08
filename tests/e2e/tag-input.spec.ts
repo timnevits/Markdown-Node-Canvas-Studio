@@ -5,7 +5,7 @@ async function openBodyPopover(page: import("@playwright/test").Page, nodeId = "
   await expect(page.getByTestId(`node-body-popover-${nodeId}`)).toBeVisible();
 }
 
-test("typing hashtag in inline title commits tag and removes it from title", async ({ page }) => {
+test("typing #default in inline title removes it from title without adding a node tag", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.removeItem("mnc:lastSaved");
   });
@@ -30,9 +30,8 @@ test("typing hashtag in inline title commits tag and removes it from title", asy
   expect(state).not.toBeNull();
   if (!state) return;
   expect(state.title).toBe("Task");
-  expect(state.tags).toContain("#default");
-
-  await expect(page.getByTestId(`node-tags-${nodeId}`)).toContainText(/#default|…/);
+  expect(state.tags).not.toContain("#default");
+  await expect(page.getByTestId(`node-tags-${nodeId}`)).not.toContainText("#default");
 });
 
 test("inline title Enter creates exact typed tag before prefix matches", async ({ page }) => {
@@ -195,6 +194,46 @@ test("popover tag picker Enter creates exact typed tag before prefix matches", a
   expect(tags).not.toContain("#fish");
 });
 
+test("popover tag picker Enter commits the hovered highlighted option", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const existing = new Set((store.doc.styles ?? []).map((style) => style.name));
+    const extras = ["#fish", "#fix"]
+      .filter((tag) => !existing.has(tag))
+      .map((tag) => ({ name: tag, props: {} as Record<string, string> }));
+    const nextDoc = {
+      ...store.doc,
+      styles: [...(store.doc.styles ?? []), ...extras],
+      nodes: store.doc.nodes.map((node) =>
+        node.id === "n0001"
+          ? {
+              ...node,
+              tags: []
+            }
+          : node
+      )
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc, selectedIds: ["n0001"] });
+  });
+
+  await openBodyPopover(page, "n0001");
+  const input = page.getByTestId("node-tag-popover-input-n0001");
+  await expect(input).toBeVisible();
+  await input.fill("fi");
+  await page.getByTestId("node-tag-popover-options-n0001").getByRole("button", { name: "#fish" }).hover();
+  await input.press("Enter");
+
+  const tags = await page.evaluate(() => {
+    const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
+    return node?.tags ?? [];
+  });
+  expect(tags).toContain("#fish");
+  expect(tags).not.toContain("#fi");
+});
+
 test("clicking x on body popover tag chip always removes tag", async ({ page }) => {
   await page.goto("/");
 
@@ -219,13 +258,15 @@ test("clicking x on body popover tag chip always removes tag", async ({ page }) 
   const assigned = page.getByTestId("node-tag-popover-assigned-n0001");
   await expect(assigned).toBeVisible();
 
-  await assigned.locator(".node-tag-popover-chip-remove").nth(1).click();
+  await assigned.locator(".node-tag-popover-chip-remove").first().click();
+  await assigned.locator(".node-tag-popover-chip-remove").first().click();
+  await assigned.locator(".node-tag-popover-chip-remove").first().click();
 
   const tags = await page.evaluate(() => {
     const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
     return node?.tags ?? [];
   });
-  expect(tags).toEqual(["#alpha", "#gamma"]);
+  expect(tags).toEqual([]);
 });
 
 test("torn-off body editor keeps heading markers, commits tags on space and enter, and honors textFont", async ({ page }) => {
@@ -242,8 +283,13 @@ test("torn-off body editor keeps heading markers, commits tags on space and ente
         props: { ...nextStyles[defaultIndex].props, textFont: "Georgia" }
       };
     }
+    nextStyles.push({ name: "#berry", props: { titleFont: "Monaco", sticker: "🍓" } });
     const nextDoc = {
       ...store.doc,
+      documentState: {
+        ...(store.doc.documentState ?? {}),
+        styleTagPreviews: true
+      },
       styles: nextStyles,
       nodes: store.doc.nodes.map((node) =>
         node.id === "n0001"
@@ -297,6 +343,11 @@ test("torn-off body editor keeps heading markers, commits tags on space and ente
   expect(tornOffLineColors.heading).not.toBeNull();
   expect(tornOffLineColors.body).not.toBeNull();
   expect(tornOffLineColors.heading).not.toBe(tornOffLineColors.body);
+
+  const berryChip = tearoff.locator(".tag-chip", { hasText: "#berry" }).first();
+  await expect(berryChip).toContainText("🍓 #berry");
+  const berryChipFont = await berryChip.evaluate((element) => window.getComputedStyle(element).fontFamily);
+  expect(berryChipFont.toLowerCase()).toContain("monaco");
 });
 
 test("double-clicking a node tag chip opens tags inspector with that tag selected", async ({ page }) => {
@@ -320,9 +371,42 @@ test("double-clicking a node tag chip opens tags inspector with that tag selecte
     window.__MNC_STORE__?.setState({ doc: nextDoc, selectedIds: ["n0001"] });
   });
 
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Alt+I" : "Control+Shift+I");
   await page.getByTestId("tag-chip-n0001-0").dblclick();
   await expect(page.getByTestId("inspector-tags")).toBeVisible();
   await expect(page.getByTestId("style-rename-input")).toHaveValue("alpha");
+});
+
+test("body popup and tear-off show style explanation popovers from the question-mark button", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      styles: [...(store.doc.styles ?? []), { name: "#alpha", props: { bg: "#22c55e", titleFont: "Monaco" } }],
+      nodes: store.doc.nodes.map((node) =>
+        node.id === "n0001"
+          ? {
+              ...node,
+              tags: ["#alpha"]
+            }
+          : node
+      )
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc });
+  });
+
+  await openBodyPopover(page, "n0001");
+  await page.getByTestId("node-body-popover-explain-button-n0001").click();
+  await expect(page.getByTestId("node-body-popover-explain-panel-n0001")).toBeVisible();
+
+  await page.getByTestId("node-body-popover-tearoff-grab-n0001").click();
+  const tearoff = page.getByTestId("node-body-tearoff-n0001");
+  await expect(tearoff).toBeVisible();
+  await page.getByTestId("node-body-tearoff-explain-button-n0001").click();
+  await expect(page.getByTestId("node-body-tearoff-explain-panel-n0001")).toBeVisible();
 });
 
 test("node tag row uses ellipsis when tags overflow", async ({ page }) => {
@@ -525,6 +609,109 @@ test("double-click node opens body popover with tag picker", async ({ page }) =>
 
   await openBodyPopover(page, "n0001");
   await expect(page.getByTestId("node-tag-picker-n0001")).toBeVisible();
+});
+
+test("body popover keeps tag input visible when assigned tags wrap", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    window.__MNC_STORE__?.setState({
+      doc: {
+        ...store.doc,
+        nodes: store.doc.nodes.map((node) =>
+          node.id === "n0001"
+            ? {
+                ...node,
+                width: 260,
+                tags: ["#blue", "#jesse", "#wish", "#done", "#dance", "#fish", "#willow", "#question", "#kool", "#extra"]
+              }
+            : node
+        )
+      },
+      selectedIds: ["n0001"]
+    });
+  });
+
+  await openBodyPopover(page, "n0001");
+
+  const geometry = await page.evaluate(() => {
+    const popover = document.querySelector<HTMLElement>('[data-testid="node-body-popover-n0001"]');
+    const input = document.querySelector<HTMLElement>('[data-testid="node-tag-popover-input-n0001"]');
+    if (!popover || !input) return null;
+    const popoverRect = popover.getBoundingClientRect();
+    const inputRect = input.getBoundingClientRect();
+    return {
+      popoverBottom: popoverRect.bottom,
+      inputBottom: inputRect.bottom
+    };
+  });
+
+  expect(geometry).not.toBeNull();
+  if (!geometry) return;
+  expect(geometry.inputBottom).toBeLessThanOrEqual(geometry.popoverBottom - 8);
+});
+
+test("body popover tag suggestions stay attached to input while canvas pans", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const existing = new Set((store.doc.styles ?? []).map((style) => style.name));
+    const extras = ["#blue", "#dance"]
+      .filter((tag) => !existing.has(tag))
+      .map((tag) => ({ name: tag, props: {} as Record<string, string> }));
+    window.__MNC_STORE__?.setState({
+      doc: {
+        ...store.doc,
+        styles: [...(store.doc.styles ?? []), ...extras]
+      },
+      selectedIds: ["n0001"]
+    });
+  });
+
+  await openBodyPopover(page, "n0001");
+  const input = page.getByTestId("node-tag-popover-input-n0001");
+  await input.fill("d");
+  const options = page.getByTestId("node-tag-popover-options-n0001");
+  await expect(options).toBeVisible();
+
+  const before = await page.evaluate(() => {
+    const input = document.querySelector<HTMLElement>('[data-testid="node-tag-popover-input-n0001"]');
+    const options = document.querySelector<HTMLElement>('[data-testid="node-tag-popover-options-n0001"]');
+    if (!input || !options) return null;
+    const inputRect = input.getBoundingClientRect();
+    const optionsRect = options.getBoundingClientRect();
+    return {
+      dx: Math.round(optionsRect.left - inputRect.left),
+      dy: Math.round(optionsRect.top - inputRect.bottom)
+    };
+  });
+
+  expect(before).not.toBeNull();
+  if (!before) return;
+
+  const canvas = page.getByTestId("canvas-root");
+  await canvas.hover({ position: { x: 700, y: 350 } });
+  await canvas.dispatchEvent("wheel", { deltaX: 120, deltaY: 60 });
+
+  await expect
+    .poll(async () => {
+      return page.evaluate(() => {
+        const input = document.querySelector<HTMLElement>('[data-testid="node-tag-popover-input-n0001"]');
+        const options = document.querySelector<HTMLElement>('[data-testid="node-tag-popover-options-n0001"]');
+        if (!input || !options) return null;
+        const inputRect = input.getBoundingClientRect();
+        const optionsRect = options.getBoundingClientRect();
+        return {
+          dx: Math.round(optionsRect.left - inputRect.left),
+          dy: Math.round(optionsRect.top - inputRect.bottom)
+        };
+      });
+    })
+    .toEqual(before);
 });
 
 test("body popover tag picker creates a new tag", async ({ page }) => {

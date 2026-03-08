@@ -43,4 +43,20 @@ describe("buildNodeBodyPreview", () => {
       "This is a long body that should be truncated once it exceeds the available room in the node preview area."
     );
   });
+
+  test("preserves line breaks when requested", () => {
+    const preview = buildNodeBodyPreview(
+      {
+        id: "n0001",
+        title: "Title",
+        body: "First line\nSecond   line\n\nThird line",
+        x: 0,
+        y: 0,
+        width: 180,
+        height: 96
+      },
+      true
+    );
+    expect(preview).toBe("First line\nSecond line\n\nThird line");
+  });
 });

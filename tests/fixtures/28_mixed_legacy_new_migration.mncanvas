@@ -1,4 +1,4 @@
-# tests/fixtures/28_mixed_legacy_new_migration.mnc.md
+# tests/fixtures/28_mixed_legacy_new_migration.mncanvas
 # Purpose: Mixed legacy/new style constructs migrate deterministically.
 # Expected: PASS
 # Expected:

@@ -1,4 +1,4 @@
-# tests/fixtures/21_tag_precedence_by_order.mnc.md
+# tests/fixtures/21_tag_precedence_by_order.mncanvas
 # Purpose: Tag precedence is determined by node tag order.
 # Expected: PASS
 # Expected:

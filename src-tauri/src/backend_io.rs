@@ -18,18 +18,29 @@ pub fn read_mnc_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| err.to_string())
 }
 
-pub fn has_mnc_md_extension(path: &Path) -> bool {
+pub fn has_mncanvas_extension(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.ends_with(".mncanvas"))
+        .unwrap_or(false)
+}
+
+pub fn has_legacy_mnc_md_extension(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .map(|name| name.ends_with(".mnc.md"))
         .unwrap_or(false)
 }
 
-pub fn ensure_mnc_md_extension(path: &Path) -> std::path::PathBuf {
-    if has_mnc_md_extension(path) {
+pub fn has_supported_mnc_extension(path: &Path) -> bool {
+    has_mncanvas_extension(path) || has_legacy_mnc_md_extension(path)
+}
+
+pub fn ensure_mncanvas_extension(path: &Path) -> std::path::PathBuf {
+    if has_mncanvas_extension(path) {
         return path.to_path_buf();
     }
-    std::path::PathBuf::from(format!("{}.mnc.md", path.to_string_lossy()))
+    std::path::PathBuf::from(format!("{}.mncanvas", path.to_string_lossy()))
 }
 
 pub fn write_mnc_file(path: &Path, content: &str) -> Result<(), String> {
@@ -70,6 +81,8 @@ pub struct ProjectionDocument {
     pub title: String,
     pub version_major: u32,
     pub version_minor: u32,
+    #[serde(default)]
+    pub settings: ProjectionDocumentSettings,
     #[serde(default)]
     pub styles: Vec<ProjectionStyle>,
     #[serde(default)]
@@ -113,6 +126,20 @@ pub struct ProjectionStyle {
 pub struct ProjectionRule {
     pub tag: String,
     pub style: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ProjectionDocumentSettings {
+    #[serde(default)]
+    pub hide_tag_preview: bool,
+    #[serde(default)]
+    pub hide_text_preview: bool,
+    #[serde(default)]
+    pub hide_resize_corner: bool,
+    #[serde(default)]
+    pub show_multiple_emoji: bool,
+    #[serde(default)]
+    pub show_line_breaks_in_text_preview: bool,
 }
 
 pub fn canonicalize_projection(input: ProjectionDocument) -> Result<String, String> {
@@ -172,6 +199,13 @@ pub fn canonicalize_projection(input: ProjectionDocument) -> Result<String, Stri
                 minor: input.version_minor,
             },
         },
+        settings: mnc_core::DocumentSettings {
+            hide_tag_preview: input.settings.hide_tag_preview,
+            hide_text_preview: input.settings.hide_text_preview,
+            hide_resize_corner: input.settings.hide_resize_corner,
+            show_multiple_emoji: input.settings.show_multiple_emoji,
+            show_line_breaks_in_text_preview: input.settings.show_line_breaks_in_text_preview,
+        },
         styles: input
             .styles
             .into_iter()
@@ -198,26 +232,34 @@ pub fn canonicalize_projection(input: ProjectionDocument) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_mnc_md_extension, has_mnc_md_extension};
+    use super::{ensure_mncanvas_extension, has_legacy_mnc_md_extension, has_mncanvas_extension, has_supported_mnc_extension};
     use std::path::Path;
 
     #[test]
-    fn keeps_mnc_md_extension_when_present() {
-        let input = Path::new("/tmp/example.mnc.md");
-        let output = ensure_mnc_md_extension(input);
-        assert_eq!(output.to_string_lossy(), "/tmp/example.mnc.md");
+    fn keeps_mncanvas_extension_when_present() {
+        let input = Path::new("/tmp/example.mncanvas");
+        let output = ensure_mncanvas_extension(input);
+        assert_eq!(output.to_string_lossy(), "/tmp/example.mncanvas");
     }
 
     #[test]
-    fn appends_mnc_md_extension_when_missing() {
+    fn appends_mncanvas_extension_when_missing() {
         let input = Path::new("/tmp/example");
-        let output = ensure_mnc_md_extension(input);
-        assert_eq!(output.to_string_lossy(), "/tmp/example.mnc.md");
+        let output = ensure_mncanvas_extension(input);
+        assert_eq!(output.to_string_lossy(), "/tmp/example.mncanvas");
     }
 
     #[test]
-    fn detects_only_mnc_md_files() {
-        assert!(has_mnc_md_extension(Path::new("/tmp/a.mnc.md")));
-        assert!(!has_mnc_md_extension(Path::new("/tmp/a.md")));
+    fn detects_only_mncanvas_files() {
+        assert!(has_mncanvas_extension(Path::new("/tmp/a.mncanvas")));
+        assert!(!has_mncanvas_extension(Path::new("/tmp/a.md")));
+    }
+
+    #[test]
+    fn detects_legacy_and_current_openable_files() {
+        assert!(has_supported_mnc_extension(Path::new("/tmp/a.mncanvas")));
+        assert!(has_supported_mnc_extension(Path::new("/tmp/a.mnc.md")));
+        assert!(has_legacy_mnc_md_extension(Path::new("/tmp/a.mnc.md")));
+        assert!(!has_supported_mnc_extension(Path::new("/tmp/a.md")));
     }
 }

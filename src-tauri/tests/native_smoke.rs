@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use mnc_studio_lib::backend_io::{
-    canonicalize_projection, ensure_mnc_md_extension, has_mnc_md_extension, parse_and_canonicalize, read_mnc_file,
-    write_mnc_file, ProjectionDocument,
+    canonicalize_projection, ensure_mncanvas_extension, has_mncanvas_extension, parse_and_canonicalize, read_mnc_file,
+    write_mnc_file, ProjectionDocument, ProjectionDocumentSettings,
     ProjectionEdge, ProjectionNode,
 };
 
@@ -15,14 +15,14 @@ fn fixture_path(name: &str) -> PathBuf {
 
 #[test]
 fn parse_roundtrip_and_file_io_smoke() {
-    let input = fs::read_to_string(fixture_path("10_canonicalization_smoke.mnc.md"))
+    let input = fs::read_to_string(fixture_path("10_canonicalization_smoke.mncanvas"))
         .expect("read canonicalization fixture");
 
     let (_, graph, canonical) = parse_and_canonicalize(&input).expect("parse and canonicalize");
     assert!(!graph.edges.is_empty(), "expected derived/explicit edges");
 
     let temp_dir = tempfile::tempdir().expect("tempdir");
-    let path = temp_dir.path().join("roundtrip.mnc.md");
+    let path = temp_dir.path().join("roundtrip.mncanvas");
 
     write_mnc_file(&path, &canonical).expect("write canonical file");
     let reread = read_mnc_file(&path).expect("read canonical file");
@@ -32,7 +32,7 @@ fn parse_roundtrip_and_file_io_smoke() {
 
 #[test]
 fn malformed_fixture_fails_parse() {
-    let input = fs::read_to_string(fixture_path("17_malformed_props_tokenization.mnc.md"))
+    let input = fs::read_to_string(fixture_path("17_malformed_props_tokenization.mncanvas"))
         .expect("read malformed fixture");
     let result = parse_and_canonicalize(&input);
     assert!(result.is_err(), "expected malformed fixture to fail");
@@ -44,6 +44,7 @@ fn projection_canonicalization_smoke() {
         title: "Projection Smoke".to_string(),
         version_major: 0,
         version_minor: 3,
+        settings: ProjectionDocumentSettings::default(),
         styles: vec![],
         rules: vec![],
         nodes: vec![
@@ -98,11 +99,53 @@ fn projection_canonicalization_smoke() {
 }
 
 #[test]
-fn extension_helpers_use_mnc_md_suffix() {
-    assert!(has_mnc_md_extension(PathBuf::from("/tmp/a.mnc.md").as_path()));
-    assert!(!has_mnc_md_extension(PathBuf::from("/tmp/a.md").as_path()));
-    let normalized = ensure_mnc_md_extension(PathBuf::from("/tmp/new-note").as_path());
-    assert_eq!(normalized.to_string_lossy(), "/tmp/new-note.mnc.md");
-    let unchanged = ensure_mnc_md_extension(PathBuf::from("/tmp/new-note.mnc.md").as_path());
-    assert_eq!(unchanged.to_string_lossy(), "/tmp/new-note.mnc.md");
+fn extension_helpers_use_mncanvas_suffix() {
+    assert!(has_mncanvas_extension(PathBuf::from("/tmp/a.mncanvas").as_path()));
+    assert!(!has_mncanvas_extension(PathBuf::from("/tmp/a.md").as_path()));
+    let normalized = ensure_mncanvas_extension(PathBuf::from("/tmp/new-note").as_path());
+    assert_eq!(normalized.to_string_lossy(), "/tmp/new-note.mncanvas");
+    let unchanged = ensure_mncanvas_extension(PathBuf::from("/tmp/new-note.mncanvas").as_path());
+    assert_eq!(unchanged.to_string_lossy(), "/tmp/new-note.mncanvas");
+}
+
+#[test]
+fn projection_document_settings_roundtrip() {
+    let input = ProjectionDocument {
+        title: "Projection Settings".to_string(),
+        version_major: 0,
+        version_minor: 3,
+        settings: ProjectionDocumentSettings {
+            hide_tag_preview: true,
+            hide_text_preview: true,
+            hide_resize_corner: false,
+            show_multiple_emoji: true,
+            show_line_breaks_in_text_preview: true,
+        },
+        styles: vec![],
+        rules: vec![],
+        nodes: vec![ProjectionNode {
+            id: "n0001".to_string(),
+            title: "Only".to_string(),
+            body: String::new(),
+            x: 80,
+            y: 80,
+            width: 220,
+            height: 120,
+            magnet: false,
+            tags: vec![],
+            base_style: None,
+        }],
+        edges: vec![],
+    };
+
+    let canonical = canonicalize_projection(input).expect("projection canonicalize");
+    assert!(canonical.contains(
+        "- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true"
+    ));
+    let (doc, _graph, _canonical_again) = parse_and_canonicalize(&canonical).expect("reparse canonical settings");
+    assert!(doc.settings.hide_tag_preview);
+    assert!(doc.settings.hide_text_preview);
+    assert!(!doc.settings.hide_resize_corner);
+    assert!(doc.settings.show_multiple_emoji);
+    assert!(doc.settings.show_line_breaks_in_text_preview);
 }

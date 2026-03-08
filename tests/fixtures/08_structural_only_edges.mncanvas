@@ -1,4 +1,4 @@
-# tests/fixtures/08_structural_only_edges.mnc.md
+# tests/fixtures/08_structural_only_edges.mncanvas
 # Purpose: Explicit link lines can create edges even without inline links.
 # Expected:
 # - Edge A01 -> A02 exists (structural-only)

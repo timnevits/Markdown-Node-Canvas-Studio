@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent, MouseEvent, WheelEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent, MouseEvent, WheelEvent } from "react";
 import { DEFAULT_TAG_NAME, DEFAULT_TAG_STYLE_PROPS } from "../domain/defaultStyle";
 import {
   estimateTitleLineCount,
@@ -9,9 +9,10 @@ import {
 } from "./titleLayout";
 import { getWheelIntent } from "./wheelGesture";
 import { useAppStore } from "../state/store";
-import type { MncEdge, MncNode } from "../domain/types";
+import type { MncEdge, MncLegacyRule, MncNode, MncStyle } from "../domain/types";
 import { applyTagCommit, applyTagCommitWithCursor, findTagQuery, matchingTags, type TagQuery } from "../domain/tagInput";
 import { effectiveNodeTags } from "../domain/tags";
+import { clampStyleExplanationAnchor, computeStyleExplanationAnchor, resolveNodeStyleExplanation } from "../domain/styleExplanation";
 import { chipThemeForNodeFill } from "../domain/chipTheme";
 import { edgeAnchor, edgeBezierPath, edgeScreenBezier, worldToScreen, zoomViewportAtPoint } from "./geometry";
 import { buildNodeBodyPreview } from "./nodeBodyPreview";
@@ -25,6 +26,8 @@ import {
   moveTearOffWindowToClientPoint,
   openBodyTearOffWindow,
   type TearOffBodyUpdatePayload,
+  type TearOffTagsUpdatePayload,
+  type TearOffTitleUpdatePayload,
   type TearOffCommitTagPayload,
   type TearOffClosedPayload,
   type TearOffRequestPayload
@@ -140,11 +143,19 @@ type TearOffBusMessage =
       title: string;
       body: string;
       exists: boolean;
+      nodeBg?: string;
       textFont?: string;
       titleFont?: string;
+      tags?: string[];
+      allTags?: string[];
+      styles?: MncStyle[];
+      rules?: MncLegacyRule[];
+      styleTagPreviews?: boolean;
       requesterLabel: string;
     }
   | { kind: "update-body"; nodeId: string; body: string }
+  | { kind: "update-title"; nodeId: string; title: string }
+  | { kind: "update-tags"; nodeId: string; tags: string[] }
   | { kind: "closed"; nodeId: string; requesterLabel: string };
 
 const AUTO_SIZE_MAX_WIDTH = 480;
@@ -153,6 +164,8 @@ const AUTO_SIZE_WRAP_COOLDOWN_STEPS = 2;
 const TEAROFF_REQUEST_EVENT = "mnc://tearoff/request-state";
 const TEAROFF_STATE_EVENT = "mnc://tearoff/state";
 const TEAROFF_UPDATE_EVENT = "mnc://tearoff/update-body";
+const TEAROFF_UPDATE_TITLE_EVENT = "mnc://tearoff/update-title";
+const TEAROFF_UPDATE_TAGS_EVENT = "mnc://tearoff/update-tags";
 const TEAROFF_COMMIT_TAG_EVENT = "mnc://tearoff/commit-tag";
 const TEAROFF_CLOSED_EVENT = "mnc://tearoff/closed";
 const TEAROFF_BUS_CHANNEL = "mnc-tearoff-bus-v1";
@@ -227,7 +240,7 @@ function expandMovingIdsForMagnetics(baseIds: string[], nodes: MncNode[], magnet
   return nodes.filter((node) => moving.has(node.id)).map((node) => node.id);
 }
 
-function resolveNodeStyleProps(node: MncNode, doc: ReturnType<typeof useAppStore.getState>["doc"]): Record<string, string> {
+function resolveRawStylePropsByTag(doc: ReturnType<typeof useAppStore.getState>["doc"]): Map<string, Record<string, string>> {
   const styles = doc.styles ?? [];
   const unifiedByTag = new Map<string, Record<string, string>>();
   const legacyByName = new Map<string, Record<string, string>>();
@@ -259,19 +272,119 @@ function resolveNodeStyleProps(node: MncNode, doc: ReturnType<typeof useAppStore
     migratedByTag.set(tag, merged);
   }
 
+  return migratedByTag;
+}
+
+function resolveStylePropsByTag(doc: ReturnType<typeof useAppStore.getState>["doc"]): Map<string, Record<string, string>> {
+  const rawByTag = resolveRawStylePropsByTag(doc);
+  const resolvedByTag = new Map<string, Record<string, string>>();
+  const defaultProps = { ...DEFAULT_TAG_STYLE_PROPS, ...(rawByTag.get(DEFAULT_TAG_NAME) ?? {}) };
+  resolvedByTag.set(DEFAULT_TAG_NAME, defaultProps);
+  for (const [tag, props] of rawByTag) {
+    const resolved = { ...defaultProps };
+    for (const [key, value] of Object.entries(props)) {
+      if (!isExplicitStyleValue(value)) continue;
+      resolved[key] = value;
+    }
+    resolvedByTag.set(tag, resolved);
+  }
+  return resolvedByTag;
+}
+
+function resolveNodeStyleProps(node: MncNode, doc: ReturnType<typeof useAppStore.getState>["doc"]): Record<string, string> {
+  const rawByTag = resolveRawStylePropsByTag(doc);
+  const styleByTag = resolveStylePropsByTag(doc);
+
   const resolved: Record<string, string> = {};
-  Object.assign(resolved, DEFAULT_TAG_STYLE_PROPS, migratedByTag.get(DEFAULT_TAG_NAME) ?? {});
+  Object.assign(resolved, DEFAULT_TAG_STYLE_PROPS, styleByTag.get(DEFAULT_TAG_NAME) ?? {});
   const tags = effectiveNodeTags(node);
   const orderedTags = tags.length > 0 ? tags : [DEFAULT_TAG_NAME];
   for (let i = orderedTags.length - 1; i >= 0; i -= 1) {
     const tag = orderedTags[i];
     if (tag === DEFAULT_TAG_NAME) continue;
-    const props = migratedByTag.get(tag);
+    const props = rawByTag.get(tag);
     if (!props) continue;
-    Object.assign(resolved, props);
+    for (const [key, value] of Object.entries(props)) {
+      if (!isExplicitStyleValue(value)) continue;
+      resolved[key] = value;
+    }
   }
 
   return resolved;
+}
+
+function isExplicitStyleValue(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 && normalized !== "default";
+}
+
+function parseHexColor(value: string | undefined): { r: number; g: number; b: number } | null {
+  if (!value || value === "transparent") return null;
+  if (!/^#[0-9a-fA-F]{6}$/.test(value)) return null;
+  return {
+    r: Number.parseInt(value.slice(1, 3), 16),
+    g: Number.parseInt(value.slice(3, 5), 16),
+    b: Number.parseInt(value.slice(5, 7), 16)
+  };
+}
+
+function relativeLuminance({ r, g, b }: { r: number; g: number; b: number }): number {
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function contrastRatio(a: string | undefined, b: string | undefined): number {
+  const ca = parseHexColor(a);
+  const cb = parseHexColor(b);
+  if (!ca || !cb) return 99;
+  const l1 = relativeLuminance(ca);
+  const l2 = relativeLuminance(cb);
+  const high = Math.max(l1, l2);
+  const low = Math.min(l1, l2);
+  return (high + 0.05) / (low + 0.05);
+}
+
+function styleTagPreviewChipStyle(
+  tag: string,
+  selected: boolean,
+  rawStyleByTag: Map<string, Record<string, string>>,
+  defaultStyleProps: Record<string, string>,
+  winningNodeStyle: Record<string, string>,
+  fallbackTheme: ReturnType<typeof chipThemeForNodeFill>
+): CSSProperties {
+  const tagRaw = rawStyleByTag.get(tag) ?? {};
+  const resolvePreviewValue = (key: string): string | undefined => {
+    const own = tagRaw[key];
+    if (!isExplicitStyleValue(own)) {
+      return winningNodeStyle[key];
+    }
+    return own;
+  };
+
+  const resolvedBg = resolvePreviewValue("bg");
+  const resolvedBorderColor = resolvePreviewValue("border");
+  const resolvedBorderStyle = resolvePreviewValue("borderStyle");
+  const resolvedTitleFont = resolvePreviewValue("titleFont");
+  const resolvedTitleColor = resolvePreviewValue("titleColor") ?? resolvePreviewValue("color");
+
+  const bg = resolvedBg && resolvedBg !== "transparent" ? resolvedBg : fallbackTheme.bg;
+  const borderColor = resolvedBorderColor && resolvedBorderColor !== "transparent" ? resolvedBorderColor : fallbackTheme.border;
+  const requestedBorderStyle = resolvedBorderStyle && resolvedBorderStyle.trim().length > 0 ? resolvedBorderStyle : "solid";
+  const borderStyle = ["solid", "dashed", "dotted", "double"].includes(requestedBorderStyle) ? requestedBorderStyle : "solid";
+  const fontFamily = resolvedTitleFont && resolvedTitleFont.trim().length > 0 ? resolvedTitleFont : "inherit";
+  const desiredTextColor = resolvedTitleColor && /^#[0-9a-fA-F]{6}$/.test(resolvedTitleColor)
+    ? resolvedTitleColor
+    : fallbackTheme.text;
+  const textColor = contrastRatio(bg, desiredTextColor) < 2.8 ? fallbackTheme.text : desiredTextColor;
+  const selectedBg = selected ? (bg === fallbackTheme.bg ? fallbackTheme.selectedBg : bg) : bg;
+  return {
+    background: selectedBg,
+    borderColor,
+    borderStyle,
+    color: textColor,
+    fontFamily,
+    boxShadow: selected ? "inset 0 0 0 2px #2563eb" : undefined
+  };
 }
 
 function parseBooleanStyle(value: string | undefined): boolean {
@@ -292,12 +405,16 @@ function nodeCornerRadius(node: MncNode, styleProps: Record<string, string>): nu
 }
 
 function nodeContentInset(cornerRadius: number): number {
-  return Math.max(8, Math.min(18, Math.round(cornerRadius * 0.6)));
+  return Math.max(10, Math.min(20, Math.round(cornerRadius * 0.7)));
 }
 
 function normalizeTextAlign(value: string | undefined): "left" | "center" | "right" {
   if (value === "center" || value === "right") return value;
   return "left";
+}
+
+function isPopoverChipRemoveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(".node-tag-popover-chip-remove"));
 }
 
 function titleFontSizePx(styleProps: Record<string, string>): number {
@@ -314,21 +431,58 @@ function styleTextFont(styleProps: Record<string, string> | undefined): string {
   return styleProps?.textFont ?? styleProps?.titleFont ?? styleProps?.font ?? "inherit";
 }
 
+function explicitStickerForTag(rawStyleByTag: Map<string, Record<string, string>>, tag: string): string {
+  const sticker = rawStyleByTag.get(tag)?.sticker?.trim() ?? "";
+  return sticker.length > 0 ? sticker : "";
+}
+
+function resolvedStickerForTag(resolvedStyleByTag: Map<string, Record<string, string>>, tag: string): string {
+  const sticker = resolvedStyleByTag.get(tag)?.sticker?.trim() ?? "";
+  return sticker.length > 0 ? sticker : "";
+}
+
+function titleStickerText(
+  node: MncNode,
+  rawStyleByTag: Map<string, Record<string, string>>,
+  resolvedStyleByTag: Map<string, Record<string, string>>,
+  showMultipleEmoji: boolean
+): string {
+  const stickers = effectiveNodeTags(node)
+    .map((tag) => explicitStickerForTag(rawStyleByTag, tag))
+    .filter((sticker) => sticker.length > 0);
+  if (stickers.length > 0) {
+    return showMultipleEmoji ? stickers.join(" ") : stickers[0];
+  }
+  return resolvedStickerForTag(resolvedStyleByTag, DEFAULT_TAG_NAME);
+}
+
+function tagChipLabel(tag: string, resolvedStyleByTag: Map<string, Record<string, string>>, styleTagPreviews: boolean): string {
+  if (!styleTagPreviews) return tag;
+  const sticker = resolvedStickerForTag(resolvedStyleByTag, tag);
+  return sticker ? `${sticker} ${tag}` : tag;
+}
+
 function edgeId(edge: MncEdge): string {
   return `${edge.source}|${edge.directed ? ">" : "-"}|${edge.target}|${edge.type ?? ""}`;
 }
 
-function nodeLinkHandleStyle(fillColor: string | undefined): { background: string; borderColor: string; color: string } {
+function nodeLinkHandleStyle(
+  fillColor: string | undefined,
+  viewportScale: number
+): CSSProperties & Record<"--link-handle-scale", string> {
   const fallback = "#f8fafc";
   const color = /^#[0-9a-fA-F]{6}$/.test(fillColor ?? "") ? fillColor! : fallback;
   const r = Number.parseInt(color.slice(1, 3), 16);
   const g = Number.parseInt(color.slice(3, 5), 16);
   const b = Number.parseInt(color.slice(5, 7), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const safeScale = Number.isFinite(viewportScale) && viewportScale > 0 ? viewportScale : 1;
+  const visualScale = Math.max(1, Math.min(6, 1.1 / safeScale));
   return {
     background: luminance > 0.58 ? "#334155" : "#475569",
     borderColor: luminance > 0.58 ? "#334155" : "#475569",
-    color: luminance > 0.58 ? "#334155" : "#475569"
+    color: luminance > 0.58 ? "#334155" : "#475569",
+    "--link-handle-scale": `${visualScale}`
   };
 }
 
@@ -340,18 +494,29 @@ function estimateTagChipWidth(tag: string): number {
   return Math.max(26, 22 + tag.length * 6);
 }
 
-function visibleNodeTagChips(node: MncNode, reserveRightPx = 0): { tags: string[]; hasOverflow: boolean } {
-  const tags = node.tags ?? [];
+function isUserVisibleNodeTag(tag: string): boolean {
+  return tag !== DEFAULT_TAG_NAME;
+}
+
+function userVisibleNodeTagEntries(tags: string[] | undefined): Array<{ tag: string; rawIndex: number }> {
+  if (!tags || tags.length === 0) return [];
+  return tags
+    .map((tag, rawIndex) => ({ tag, rawIndex }))
+    .filter((entry) => isUserVisibleNodeTag(entry.tag));
+}
+
+function visibleNodeTagChips(node: MncNode, reserveRightPx = 0): { tags: Array<{ tag: string; rawIndex: number }>; hasOverflow: boolean } {
+  const tags = userVisibleNodeTagEntries(node.tags);
   if (tags.length === 0) return { tags: [], hasOverflow: false };
   const rowWidth = Math.max(0, node.width - 20 - reserveRightPx);
   const overflowChipWidth = 22;
   if (rowWidth < overflowChipWidth) return { tags: [], hasOverflow: true };
 
-  const visible: string[] = [];
+  const visible: Array<{ tag: string; rawIndex: number }> = [];
   let used = 0;
   for (let index = 0; index < tags.length; index += 1) {
     const tag = tags[index];
-    const chipWidth = estimateTagChipWidth(tag);
+    const chipWidth = estimateTagChipWidth(tag.tag);
     const remaining = tags.length - index - 1;
     const reserveOverflow = remaining > 0 ? overflowChipWidth : 0;
     const gap = visible.length > 0 ? 4 : 0;
@@ -445,6 +610,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const setNodeTitle = useAppStore((state) => state.setNodeTitle);
   const setNodeTitleWithLayout = useAppStore((state) => state.setNodeTitleWithLayout);
   const setNodeBody = useAppStore((state) => state.setNodeBody);
+  const setNodeTags = useAppStore((state) => state.setNodeTags);
   const addTagToNode = useAppStore((state) => state.addTagToNode);
   const removeTagFromNode = useAppStore((state) => state.removeTagFromNode);
   const moveTagsOnNode = useAppStore((state) => state.moveTagsOnNode);
@@ -457,6 +623,12 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const endLinkMode = useAppStore((state) => state.endLinkMode);
   const commitLink = useAppStore((state) => state.commitLink);
   const linkModeSource = useAppStore((state) => state.linkModeSource);
+  const hideTagPreview = Boolean(doc.documentState?.hideTagPreview);
+  const hideTextPreview = Boolean(doc.documentState?.hideTextPreview);
+  const hideResizeCorner = Boolean(doc.documentState?.hideResizeCorner);
+  const styleTagPreviews = Boolean(doc.documentState?.styleTagPreviews);
+  const showMultipleEmoji = Boolean(doc.documentState?.showMultipleEmoji);
+  const showLineBreaksInTextPreview = Boolean(doc.documentState?.showLineBreaksInTextPreview);
 
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [panState, setPanState] = useState<PanState | null>(null);
@@ -498,6 +670,8 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const [anchoredBodyResizing, setAnchoredBodyResizing] = useState(false);
   const [tornOffEditors, setTornOffEditors] = useState<TornOffEditor[]>([]);
   const [tornOffDrag, setTornOffDrag] = useState<TornOffDragState | null>(null);
+  const [styleExplanationSurface, setStyleExplanationSurface] = useState<{ kind: "popover" | "tearoff"; nodeId: string } | null>(null);
+  const [styleExplanationAnchor, setStyleExplanationAnchor] = useState<{ left: number; top: number } | null>(null);
   const [resizeState, setResizeState] = useState<ResizeState | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
@@ -509,11 +683,27 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const suppressGrabClickRef = useRef(false);
   const tearOffBusRef = useRef<BroadcastChannel | null>(null);
   const nativeTearOffLastStateRef = useRef<
-    Record<string, { title: string; body: string; exists: boolean; textFont: string; titleFont: string }>
+    Record<
+      string,
+      {
+        title: string;
+        body: string;
+        exists: boolean;
+        textFont: string;
+        titleFont: string;
+        nodeBg: string;
+        tagsKey: string;
+        allTagsKey: string;
+        stylesKey: string;
+        rulesKey: string;
+        styleTagPreviews: boolean;
+      }
+    >
   >({});
   const draggingTagChipRef = useRef<typeof draggingTagChip>(null);
   const pendingTagChipDragRef = useRef<PendingTagChipDragState | null>(null);
   const tagPopoverAssignedRef = useRef<HTMLDivElement | null>(null);
+  const styleExplanationRef = useRef<HTMLDivElement | null>(null);
   const tagPopoverChipRefs = useRef<Map<string, HTMLElement>>(new Map());
   const tagPopoverPendingRectsRef = useRef<Map<string, DOMRect> | null>(null);
   const tagPopoverFlipFrameRef = useRef<number | null>(null);
@@ -523,6 +713,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const popoverPendingDropRef = useRef<{ clientX?: number; clientY?: number } | null>(null);
   const lastInlineEnterRef = useRef<{ nodeId: string; at: number; x: number; y: number; height: number } | null>(null);
   const inlineAutoSizeRef = useRef<Record<string, InlineAutoSizeState>>({});
+  const styleExplanationPopoverRef = useRef<HTMLDivElement | null>(null);
   const activeSelectedTagChips = useMemo(
     () =>
       activeTagSelectionSurface === "popover"
@@ -560,12 +751,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   }, [linkStartsFromHandle, pointerWorld, sourceNode]);
   const editingNode = editingNodeId ? nodeById.get(editingNodeId) ?? null : null;
   const allKnownTags = useMemo(() => {
-    const set = new Set<string>(["#default"]);
+    const set = new Set<string>();
     for (const style of doc.styles ?? []) {
-      if (style.name.startsWith("#")) set.add(style.name);
+      if (style.name.startsWith("#") && isUserVisibleNodeTag(style.name)) set.add(style.name);
     }
     for (const node of renderedNodes) {
-      for (const tag of effectiveNodeTags(node)) set.add(tag);
+      for (const tag of effectiveNodeTags(node)) {
+        if (isUserVisibleNodeTag(tag)) set.add(tag);
+      }
     }
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [renderedNodes, doc.styles]);
@@ -606,21 +799,20 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     if (!nodeId) return null;
     return nodeById.get(nodeId) ?? null;
   }, [bodyEditorNodeId, nodeById, nodeTagPopover]);
-  const nodeTagPopoverAssigned = useMemo(
-    () => nodeTagPopoverNode?.tags ?? [],
-    [nodeTagPopoverNode]
-  );
+  const nodeTagPopoverAssigned = useMemo(() => userVisibleNodeTagEntries(nodeTagPopoverNode?.tags), [nodeTagPopoverNode]);
+  const nodeTagPopoverAssignedNames = useMemo(() => nodeTagPopoverAssigned.map((entry) => entry.tag), [nodeTagPopoverAssigned]);
   const nodeTagPopoverSuggestions = useMemo(() => {
     if (!nodeTagPopoverNode) return [];
     const matched = matchingTags(allKnownTags, nodeTagPopover?.query ?? "");
-    return matched.filter((tag) => !nodeTagPopoverAssigned.includes(tag));
-  }, [allKnownTags, nodeTagPopover?.query, nodeTagPopoverAssigned, nodeTagPopoverNode]);
+    return matched.filter((tag) => !nodeTagPopoverAssignedNames.includes(tag));
+  }, [allKnownTags, nodeTagPopover?.query, nodeTagPopoverAssignedNames, nodeTagPopoverNode]);
   const nodeTagPopoverCreateTag = useMemo(() => {
     const normalized = normalizeNodeTag(nodeTagPopover?.query ?? "");
     if (!normalized) return null;
-    if (allKnownTags.includes(normalized) || nodeTagPopoverAssigned.includes(normalized)) return null;
+    if (!isUserVisibleNodeTag(normalized)) return null;
+    if (allKnownTags.includes(normalized) || nodeTagPopoverAssignedNames.includes(normalized)) return null;
     return normalized;
-  }, [allKnownTags, nodeTagPopover?.query, nodeTagPopoverAssigned]);
+  }, [allKnownTags, nodeTagPopover?.query, nodeTagPopoverAssignedNames]);
   const nodeTagPopoverOptions = useMemo(() => {
     const options = [];
     if (nodeTagPopoverCreateTag) options.push(nodeTagPopoverCreateTag);
@@ -704,10 +896,17 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const anchoredBodyEditorMetrics = useMemo(() => {
     if (!bodyEditorNode) return null;
     const rootWidth = rootRef.current?.clientWidth ?? 1200;
+    const rootHeight = rootRef.current?.clientHeight ?? window.innerHeight;
     const defaultWidth = Math.min(640, Math.max(280, bodyEditorNode.width * viewport.scale));
     const stored = bodyEditorSizeByNodeId[bodyEditorNode.id];
     const width = Math.max(280, stored?.width ?? defaultWidth);
-    const height = Math.max(210, stored?.height ?? 232);
+    const height = Math.max(400, stored?.height ?? 420);
+    const nodeTop = bodyEditorNode.y * viewport.scale + viewport.y;
+    const nodeBottom = (bodyEditorNode.y + bodyEditorNode.height) * viewport.scale + viewport.y;
+    const maxTop = Math.max(12, rootHeight - height - 12);
+    const belowTop = nodeBottom + 12;
+    const aboveTop = nodeTop - height - 12;
+    const top = belowTop <= maxTop ? belowTop : aboveTop >= 12 ? aboveTop : maxTop;
     return {
       width,
       height,
@@ -715,10 +914,16 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         12,
         Math.min(rootWidth - width - 12, bodyEditorNode.x * viewport.scale + viewport.x)
       ),
-      top: (bodyEditorNode.y + bodyEditorNode.height) * viewport.scale + viewport.y + 12
+      top
     };
   }, [bodyEditorNode, bodyEditorSizeByNodeId, viewport.scale, viewport.x, viewport.y]);
 
+  const rawStyleByTag = useMemo(() => resolveRawStylePropsByTag(doc), [doc.rules, doc.styles]);
+  const resolvedStyleByTag = useMemo(() => resolveStylePropsByTag(doc), [doc.rules, doc.styles]);
+  const defaultStyleProps = useMemo(
+    () => resolvedStyleByTag.get(DEFAULT_TAG_NAME) ?? DEFAULT_TAG_STYLE_PROPS,
+    [resolvedStyleByTag]
+  );
   const resolvedStyleByNodeId = useMemo(() => {
     const output: Record<string, Record<string, string>> = {};
     for (const node of doc.nodes) {
@@ -730,6 +935,21 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     () => chipThemeForNodeFill(bodyEditorNode ? resolvedStyleByNodeId[bodyEditorNode.id]?.bg : undefined),
     [bodyEditorNode, resolvedStyleByNodeId]
   );
+  const bodyEditorNodeStyleProps = useMemo(
+    () => (bodyEditorNode ? resolvedStyleByNodeId[bodyEditorNode.id] ?? defaultStyleProps : defaultStyleProps),
+    [bodyEditorNode, defaultStyleProps, resolvedStyleByNodeId]
+  );
+  const bodyEditorStyleExplanation = useMemo(
+    () => (bodyEditorNode ? resolveNodeStyleExplanation(bodyEditorNode, rawStyleByTag, showMultipleEmoji) : []),
+    [bodyEditorNode, rawStyleByTag, showMultipleEmoji]
+  );
+
+  const refreshNodeTagInputAnchor = useCallback(() => {
+    const input = nodeTagInputRef.current;
+    if (!input) return;
+    const caret = input.selectionStart ?? input.value.length;
+    setNodeTagInputAnchor(textareaCaretClientRect(input, caret));
+  }, []);
 
   useEffect(() => {
     if (!bodyEditorNode || !anchoredBodyEditorMetrics) return;
@@ -778,8 +998,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
           title: node?.title ?? "",
           body: node?.body ?? "",
           exists: Boolean(node),
+          nodeBg: node ? resolvedStyleByNodeId[node.id]?.bg ?? "" : "",
           textFont: node ? styleTextFont(resolvedStyleByNodeId[node.id]) : "inherit",
           titleFont: node ? styleTitleFont(resolvedStyleByNodeId[node.id]) : "inherit",
+          tags: node?.tags ?? [],
+          allTags: allKnownTags,
+          styles: doc.styles ?? [],
+          rules: doc.rules ?? [],
+          styleTagPreviews,
           requesterLabel: payload.requesterLabel
         };
         channel.postMessage(message);
@@ -787,6 +1013,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       }
       if (payload.kind === "update-body") {
         setNodeBody(payload.nodeId, payload.body);
+        return;
+      }
+      if (payload.kind === "update-title") {
+        setNodeTitle(payload.nodeId, payload.title);
+        return;
+      }
+      if (payload.kind === "update-tags") {
+        setNodeTags(payload.nodeId, payload.tags);
         return;
       }
       if (payload.kind === "closed") {
@@ -799,12 +1033,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         tearOffBusRef.current = null;
       }
     };
-  }, [resolvedStyleByNodeId, setNodeBody]);
+  }, [allKnownTags, doc.rules, doc.styles, resolvedStyleByNodeId, setNodeBody, setNodeTags, setNodeTitle, styleTagPreviews]);
 
   useEffect(() => {
     if (!hasTauriRuntime()) return;
     let unlistenRequest: (() => void) | null = null;
     let unlistenUpdate: (() => void) | null = null;
+    let unlistenUpdateTitle: (() => void) | null = null;
+    let unlistenUpdateTags: (() => void) | null = null;
     let unlistenCommitTag: (() => void) | null = null;
     let unlistenClosed: (() => void) | null = null;
     let disposed = false;
@@ -823,8 +1059,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         title: node?.title ?? "",
         body: node?.body ?? "",
         exists: Boolean(node),
+        nodeBg: node ? resolvedStyleByNodeId[node.id]?.bg ?? "" : "",
         textFont: node ? styleTextFont(resolvedStyleByNodeId[node.id]) : "inherit",
         titleFont: node ? styleTitleFont(resolvedStyleByNodeId[node.id]) : "inherit",
+        tags: node?.tags ?? [],
+        allTags: allKnownTags,
+        styles: doc.styles ?? [],
+        rules: doc.rules ?? [],
+        styleTagPreviews,
         requesterLabel: payload.requesterLabel
       });
       tearOffBusRef.current?.postMessage({
@@ -833,8 +1075,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         title: node?.title ?? "",
         body: node?.body ?? "",
         exists: Boolean(node),
+        nodeBg: node ? resolvedStyleByNodeId[node.id]?.bg ?? "" : "",
         textFont: node ? styleTextFont(resolvedStyleByNodeId[node.id]) : "inherit",
         titleFont: node ? styleTitleFont(resolvedStyleByNodeId[node.id]) : "inherit",
+        tags: node?.tags ?? [],
+        allTags: allKnownTags,
+        styles: doc.styles ?? [],
+        rules: doc.rules ?? [],
+        styleTagPreviews,
         requesterLabel: payload.requesterLabel
       } satisfies TearOffBusMessage);
     }).then((fn) => {
@@ -846,6 +1094,20 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       setNodeBody(payload.nodeId, payload.body);
     }).then((fn) => {
       unlistenUpdate = fn;
+    });
+
+    void listenTauriEvent<TearOffTitleUpdatePayload>(TEAROFF_UPDATE_TITLE_EVENT, (payload) => {
+      if (disposed) return;
+      setNodeTitle(payload.nodeId, payload.title);
+    }).then((fn) => {
+      unlistenUpdateTitle = fn;
+    });
+
+    void listenTauriEvent<TearOffTagsUpdatePayload>(TEAROFF_UPDATE_TAGS_EVENT, (payload) => {
+      if (disposed) return;
+      setNodeTags(payload.nodeId, payload.tags);
+    }).then((fn) => {
+      unlistenUpdateTags = fn;
     });
 
     void listenTauriEvent<TearOffCommitTagPayload>(TEAROFF_COMMIT_TAG_EVENT, (payload) => {
@@ -870,10 +1132,12 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       disposed = true;
       unlistenRequest?.();
       unlistenUpdate?.();
+      unlistenUpdateTitle?.();
+      unlistenUpdateTags?.();
       unlistenCommitTag?.();
       unlistenClosed?.();
     };
-  }, [commitBodyTag, resolvedStyleByNodeId, setNodeBody]);
+  }, [allKnownTags, commitBodyTag, resolvedStyleByNodeId, setNodeBody, setNodeTags, setNodeTitle]);
 
   useEffect(() => {
     if (!bodyEditorNodeId) return;
@@ -1230,6 +1494,38 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   }, [nodeTagPopover]);
 
   useEffect(() => {
+    if (!styleExplanationSurface) return;
+    const onWindowMouseDown = (event: globalThis.MouseEvent): void => {
+      const target = event.target as Node | null;
+      if (styleExplanationRef.current?.contains(target)) return;
+      if (styleExplanationPopoverRef.current?.contains(target)) return;
+      setStyleExplanationSurface(null);
+      setStyleExplanationAnchor(null);
+    };
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setStyleExplanationSurface(null);
+        setStyleExplanationAnchor(null);
+      }
+    };
+    window.addEventListener("mousedown", onWindowMouseDown);
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onWindowMouseDown);
+      window.removeEventListener("keydown", onWindowKeyDown);
+    };
+  }, [styleExplanationSurface]);
+
+  useLayoutEffect(() => {
+    if (!styleExplanationSurface || !styleExplanationAnchor || !styleExplanationPopoverRef.current) return;
+    const rect = styleExplanationPopoverRef.current.getBoundingClientRect();
+    const nextAnchor = clampStyleExplanationAnchor(styleExplanationAnchor, { width: rect.width, height: rect.height });
+    if (nextAnchor.left !== styleExplanationAnchor.left || nextAnchor.top !== styleExplanationAnchor.top) {
+      setStyleExplanationAnchor(nextAnchor);
+    }
+  }, [styleExplanationAnchor, styleExplanationSurface, bodyEditorStyleExplanation.length, tornOffEditors.length]);
+
+  useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent): void => {
       const target = event.target as HTMLElement | null;
       const isTextEditingTarget =
@@ -1373,13 +1669,25 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       const node = doc.nodes.find((entry) => entry.id === nodeId);
       const textFont = node ? styleTextFont(resolvedStyleByNodeId[node.id]) : "inherit";
       const titleFont = node ? styleTitleFont(resolvedStyleByNodeId[node.id]) : "inherit";
+      const tags = node?.tags ?? [];
+      const nodeBg = node ? resolvedStyleByNodeId[node.id]?.bg ?? "" : "";
+      const tagsKey = tags.join("\u0000");
+      const allTagsKey = allKnownTags.join("\u0000");
+      const stylesKey = JSON.stringify(doc.styles ?? []);
+      const rulesKey = JSON.stringify(doc.rules ?? []);
       const payload = {
         nodeId,
         title: node?.title ?? "",
         body: node?.body ?? "",
         exists: Boolean(node),
+        nodeBg,
         textFont,
         titleFont,
+        tags,
+        allTags: allKnownTags,
+        styles: doc.styles ?? [],
+        rules: doc.rules ?? [],
+        styleTagPreviews,
         requesterLabel: label
       };
       const prev = nativeTearOffLastStateRef.current[label];
@@ -1389,7 +1697,13 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         prev.body === payload.body &&
         prev.exists === payload.exists &&
         prev.textFont === payload.textFont &&
-        prev.titleFont === payload.titleFont
+        prev.titleFont === payload.titleFont &&
+        prev.nodeBg === payload.nodeBg &&
+        prev.tagsKey === tagsKey &&
+        prev.allTagsKey === allTagsKey &&
+        prev.stylesKey === stylesKey &&
+        prev.rulesKey === rulesKey &&
+        prev.styleTagPreviews === styleTagPreviews
       ) {
         continue;
       }
@@ -1398,7 +1712,13 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         body: payload.body,
         exists: payload.exists,
         textFont: payload.textFont,
-        titleFont: payload.titleFont
+        titleFont: payload.titleFont,
+        nodeBg: payload.nodeBg,
+        tagsKey,
+        allTagsKey,
+        stylesKey,
+        rulesKey,
+        styleTagPreviews
       };
       void emitTauriEvent(TEAROFF_STATE_EVENT, payload);
       tearOffBusRef.current?.postMessage({
@@ -1406,7 +1726,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         ...payload
       } satisfies TearOffBusMessage);
     }
-  }, [doc.nodes, nativeTearOffWindows, resolvedStyleByNodeId]);
+  }, [allKnownTags, doc.nodes, doc.rules, doc.styles, nativeTearOffWindows, resolvedStyleByNodeId, styleTagPreviews]);
 
   useEffect(() => {
     if (!bodyEditorNode || !anchoredBodyEditorMetrics) return;
@@ -1458,6 +1778,22 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   }, [anchoredBodyResizing, bodyEditorNodeId]);
 
   useEffect(() => {
+    if (!nodeTagPopover || !nodeTagInputFocusedNodeId) return;
+    refreshNodeTagInputAnchor();
+  }, [
+    anchoredBodyEditorMetrics?.height,
+    anchoredBodyEditorMetrics?.left,
+    anchoredBodyEditorMetrics?.top,
+    anchoredBodyEditorMetrics?.width,
+    nodeTagInputFocusedNodeId,
+    nodeTagPopover,
+    refreshNodeTagInputAnchor,
+    viewport.scale,
+    viewport.x,
+    viewport.y
+  ]);
+
+  useEffect(() => {
     if (!tornOffDrag) return;
     const onMove = (event: globalThis.MouseEvent): void => {
       const dx = event.clientX - tornOffDrag.startX;
@@ -1491,9 +1827,15 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       nodeId: node.id,
       title: node.title,
       body: node.body,
+      tags: node.tags ?? [],
+      allTags: allKnownTags,
       exists: true,
+      nodeBg: resolvedStyleByNodeId[node.id]?.bg ?? "",
       textFont,
       titleFont,
+      styles: doc.styles ?? [],
+      rules: doc.rules ?? [],
+      styleTagPreviews,
       requesterLabel: label
     };
     const delays = [0, 120, 320, 700];
@@ -1509,9 +1851,10 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     appendBodyDebug("tearoff.native.state.sync.scheduled", {
       nodeId: node.id,
       label,
-      bodyLength: node.body.length
+      bodyLength: node.body.length,
+      tagCount: (node.tags ?? []).length
     });
-  }, [resolvedStyleByNodeId]);
+  }, [allKnownTags, doc.rules, doc.styles, resolvedStyleByNodeId, styleTagPreviews]);
 
   useEffect(() => {
     if (!tearOffGrab) return;
@@ -1550,8 +1893,15 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
               node.id,
               node.title,
               node.body,
+              resolvedStyleByNodeId[node.id]?.bg ?? "",
               styleTextFont(styleProps),
-              styleTitleFont(styleProps)
+              styleTitleFont(styleProps),
+              node.tags ?? [],
+              allKnownTags,
+              doc.styles ?? [],
+              doc.rules ?? [],
+              styleTagPreviews,
+              showMultipleEmoji
             );
             nativeLabel = label;
             setNativeTearOffWindows((current) => [...current.filter((entry) => entry.label !== label), { nodeId: node.id, label }]);
@@ -1589,7 +1939,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [resolvedStyleByNodeId, scheduleNativeTearOffStateSync, tearOffGrab]);
+  }, [allKnownTags, doc.rules, doc.styles, resolvedStyleByNodeId, scheduleNativeTearOffStateSync, styleTagPreviews, tearOffGrab]);
 
   const visibleNodes = useMemo(() => {
     const viewLeft = -viewport.x / viewport.scale;
@@ -2098,9 +2448,9 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       const source = surface === "popover" ? selectedPopoverTagChips : selectedNodeTagChips;
       const selected = new Set(source.filter((chip) => chip.nodeId === nodeId).map((chip) => chip.tag));
       if (selected.size === 0) return [];
-      return node.tags
+      return (node.tags ?? [])
         .map((tag, index) => ({ tag, index }))
-        .filter((entry) => selected.has(entry.tag))
+        .filter((entry) => isUserVisibleNodeTag(entry.tag) && selected.has(entry.tag))
         .map((entry) => entry.index);
     },
     [nodeById, selectedNodeTagChips, selectedPopoverTagChips]
@@ -2171,8 +2521,15 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
           node.id,
           node.title,
           node.body,
+          resolvedStyleByNodeId[node.id]?.bg ?? "",
           styleTextFont(styleProps),
-          styleTitleFont(styleProps)
+          styleTitleFont(styleProps),
+          node.tags ?? [],
+          allKnownTags,
+          doc.styles ?? [],
+          doc.rules ?? [],
+          styleTagPreviews,
+          showMultipleEmoji
         );
         setNativeTearOffWindows((current) => [...current.filter((entry) => entry.label !== label), { nodeId: node.id, label }]);
         setBodyEditorNodeId((current) => (current === node.id ? null : current));
@@ -2593,8 +2950,11 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
             const textFont = styleProps.textFont ?? titleFont;
             const textSize = styleProps.textSize;
             const textSizePx = Number.isFinite(Number.parseFloat(textSize ?? "13")) ? Number.parseFloat(textSize ?? "13") : 13;
+            const titleColor = styleProps.titleColor ?? styleProps.color;
+            const textColor = styleProps.color;
             const titleJustification = normalizeTextAlign(styleProps.titleJustification);
             const chipTheme = chipThemeForNodeFill(styleProps.bg);
+            const titleSticker = titleStickerText(node, rawStyleByTag, resolvedStyleByTag, showMultipleEmoji);
             const hasBottomLane = (node.tags?.length ?? 0) > 0 || node.body.trim().length > 0;
             const titleClamp = titleDisplayLineClamp(node, contentInset, hasBottomLane, titleFontSize);
             const estimatedTitleLines = estimateTitleLineCount(node.title, node.width, titleFontSize);
@@ -2689,6 +3049,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                       overflowY: metrics.overflowY,
                       fontFamily: titleFont ?? "inherit",
                       fontSize: titleFontSize ? `${titleFontSize}px` : undefined,
+                      color: titleColor,
                       textAlign: titleJustification
                     }}
                     onMouseDown={(event) => event.stopPropagation()}
@@ -2793,6 +3154,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                   style={{
                     fontFamily: titleFont ?? "inherit",
                     fontSize: titleFontSize ? `${titleFontSize}px` : undefined,
+                    color: titleColor,
                     textAlign: titleJustification,
                     overflow: "hidden",
                     display: "-webkit-box",
@@ -2800,15 +3162,15 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     WebkitLineClamp: titleClamp
                   }}
                 >
-                  {styleProps.sticker ? `${styleProps.sticker} ` : ""}
+                  {titleSticker ? `${titleSticker} ` : ""}
                   {node.title}
                 </div>
               )}
               {(() => {
-                const preview = buildNodeBodyPreview(node);
-                const hasBodyPreview = !isTitleTruncated && Boolean(preview) && bodyLineClamp > 0;
-                const hasBodyIndicator = node.body.trim().length > 0 && !hasBodyPreview;
-                const visibleTags = visibleNodeTagChips(node, 0);
+                const preview = buildNodeBodyPreview(node, showLineBreaksInTextPreview);
+                const hasBodyPreview = !hideTextPreview && !isTitleTruncated && Boolean(preview) && bodyLineClamp > 0;
+                const hasBodyIndicator = !hideTextPreview && node.body.trim().length > 0 && !hasBodyPreview;
+                const visibleTags = hideTagPreview ? { tags: [], hasOverflow: false } : visibleNodeTagChips(node, 0);
                 return (
                   <>
                     {hasBodyPreview ? (
@@ -2818,10 +3180,12 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         style={{
                           fontFamily: textFont ?? "inherit",
                           fontSize: textSize ? `${textSize}px` : undefined,
+                          color: textColor,
                           overflow: "hidden",
                           display: "-webkit-box",
                           WebkitBoxOrient: "vertical",
-                          WebkitLineClamp: bodyLineClamp
+                          WebkitLineClamp: bodyLineClamp,
+                          whiteSpace: showLineBreaksInTextPreview ? "pre-line" : "normal"
                         }}
                         onDoubleClick={(event) => {
                           event.stopPropagation();
@@ -2855,19 +3219,28 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         </button>
                       ) : null}
                       <div className="canvas-node-tags" data-testid={`node-tags-${node.id}`}>
-                        {visibleTags.tags.map((tag, index) => (
+                        {visibleTags.tags.map(({ tag, rawIndex }, index) => (
                           <span
                             key={`${node.id}-${tag}`}
                             data-testid={`tag-chip-${node.id}-${index}`}
                             data-tag-chip-node={node.id}
-                            data-tag-chip-index={index}
+                            data-tag-chip-index={rawIndex}
                             className={`tag-chip${isTagChipSelected(node.id, tag, "node") ? " selected" : ""}${
                               animatedTagChip?.nodeId === node.id && animatedTagChip?.tag === tag ? " animate-in" : ""
-                            }${tagChipShiftClass(node.id, index, "node")}`}
+                            }${tagChipShiftClass(node.id, rawIndex, "node")}`}
                             style={
-                              isTagChipSelected(node.id, tag, "node")
-                                ? { background: chipTheme.selectedBg, borderColor: chipTheme.selectedBorder, color: chipTheme.selectedText }
-                                : { background: chipTheme.bg, borderColor: chipTheme.border, color: chipTheme.text }
+                              styleTagPreviews
+                                ? styleTagPreviewChipStyle(
+                                    tag,
+                                    isTagChipSelected(node.id, tag, "node"),
+                                    rawStyleByTag,
+                                    defaultStyleProps,
+                                    styleProps,
+                                    chipTheme
+                                  )
+                                : isTagChipSelected(node.id, tag, "node")
+                                  ? { background: chipTheme.selectedBg, borderColor: chipTheme.selectedBorder, color: chipTheme.selectedText }
+                                  : { background: chipTheme.bg, borderColor: chipTheme.border, color: chipTheme.text }
                             }
                             onClick={(event) => {
                               event.stopPropagation();
@@ -2886,8 +3259,8 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                                 : [];
                               pendingTagChipDragRef.current = {
                                 nodeId: node.id,
-                                fromIndex: index,
-                                movingIndices: selectedIndices.length > 1 ? selectedIndices : [index],
+                                fromIndex: rawIndex,
+                                movingIndices: selectedIndices.length > 1 ? selectedIndices : [rawIndex],
                                 tag,
                                 surface: "node",
                                 startClientX: event.clientX,
@@ -2896,18 +3269,18 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                             }}
                             onMouseEnter={() => {
                               setDraggingTagChip((current) =>
-                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: index } : current
+                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: rawIndex } : current
                               );
                             }}
                             onMouseMove={() => {
                               setDraggingTagChip((current) =>
-                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: index } : current
+                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: rawIndex } : current
                               );
                             }}
                             onMouseUp={(event) => {
                               event.stopPropagation();
                               pendingTagChipDragRef.current = null;
-                              commitCanvasTagDrag(index);
+                              commitCanvasTagDrag(rawIndex);
                             }}
                             onPointerUp={(event) => {
                               event.stopPropagation();
@@ -2915,7 +3288,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                               commitCanvasTagDragFromPoint(event.clientX, event.clientY);
                             }}
                           >
-                            {tag}
+                            {tagChipLabel(tag, resolvedStyleByTag, styleTagPreviews)}
                           </span>
                         ))}
                         {visibleTags.hasOverflow ? (
@@ -2947,6 +3320,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 <div
                   className="canvas-node-resize-handle"
                   data-testid={`node-resize-${node.id}`}
+                  style={hideResizeCorner ? { opacity: 0 } : undefined}
                   onMouseDown={(event) => onResizeHandleMouseDown(event, node)}
                 />
               ) : null}
@@ -2955,7 +3329,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                   type="button"
                   className="canvas-node-link-handle"
                   data-testid={`node-link-handle-${node.id}`}
-                  style={nodeLinkHandleStyle(styleProps.bg)}
+                  style={nodeLinkHandleStyle(styleProps.bg, viewport.scale)}
                   onMouseDown={(event) => onLinkHandleMouseDown(event, node)}
                   onClick={(event) => onLinkHandleClick(event, node)}
                   aria-label={`Create link from ${node.title}`}
@@ -3036,8 +3410,11 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
           const textFont = styleProps.textFont ?? titleFont;
           const textSize = styleProps.textSize;
           const textSizePx = Number.isFinite(Number.parseFloat(textSize ?? "13")) ? Number.parseFloat(textSize ?? "13") : 13;
+          const titleColor = styleProps.titleColor ?? styleProps.color;
+          const textColor = styleProps.color;
           const titleJustification = normalizeTextAlign(styleProps.titleJustification);
           const chipTheme = chipThemeForNodeFill(styleProps.bg);
+          const titleSticker = titleStickerText(node, rawStyleByTag, resolvedStyleByTag, showMultipleEmoji);
           const hasBottomLane = (node.tags?.length ?? 0) > 0 || node.body.trim().length > 0;
           const titleClamp = titleDisplayLineClamp(node, contentInset, hasBottomLane, titleFontSize);
           const estimatedTitleLines = estimateTitleLineCount(node.title, node.width, titleFontSize);
@@ -3132,6 +3509,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                           overflowY: metrics.overflowY,
                           fontFamily: titleFont ?? "inherit",
                           fontSize: titleFontSize ? `${titleFontSize}px` : undefined,
+                          color: titleColor,
                           textAlign: titleJustification
                         }}
                         onMouseDown={(event) => event.stopPropagation()}
@@ -3242,6 +3620,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                   style={{
                     fontFamily: titleFont ?? "inherit",
                     fontSize: titleFontSize ? `${titleFontSize}px` : undefined,
+                    color: titleColor,
                     textAlign: titleJustification,
                     overflow: "hidden",
                     display: "-webkit-box",
@@ -3249,15 +3628,15 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     WebkitLineClamp: titleClamp
                   }}
                 >
-                  {styleProps.sticker ? `${styleProps.sticker} ` : ""}
+                  {titleSticker ? `${titleSticker} ` : ""}
                   {node.title}
                 </div>
               )}
               {(() => {
-                const preview = buildNodeBodyPreview(node);
-                const hasBodyPreview = !isTitleTruncated && Boolean(preview) && bodyLineClamp > 0;
-                const hasBodyIndicator = node.body.trim().length > 0 && !hasBodyPreview;
-                const visibleTags = visibleNodeTagChips(node, 0);
+                const preview = buildNodeBodyPreview(node, showLineBreaksInTextPreview);
+                const hasBodyPreview = !hideTextPreview && !isTitleTruncated && Boolean(preview) && bodyLineClamp > 0;
+                const hasBodyIndicator = !hideTextPreview && node.body.trim().length > 0 && !hasBodyPreview;
+                const visibleTags = hideTagPreview ? { tags: [], hasOverflow: false } : visibleNodeTagChips(node, 0);
                 return (
                   <>
                     {hasBodyPreview ? (
@@ -3267,10 +3646,12 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         style={{
                           fontFamily: textFont ?? "inherit",
                           fontSize: textSize ? `${textSize}px` : undefined,
+                          color: textColor,
                           overflow: "hidden",
                           display: "-webkit-box",
                           WebkitBoxOrient: "vertical",
-                          WebkitLineClamp: bodyLineClamp
+                          WebkitLineClamp: bodyLineClamp,
+                          whiteSpace: showLineBreaksInTextPreview ? "pre-line" : "normal"
                         }}
                         onDoubleClick={(event) => {
                           event.stopPropagation();
@@ -3304,19 +3685,28 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         </button>
                       ) : null}
                       <div className="canvas-node-tags" data-testid={`node-tags-${node.id}`}>
-                        {visibleTags.tags.map((tag, index) => (
+                        {visibleTags.tags.map(({ tag, rawIndex }, index) => (
                           <span
                             key={`${node.id}-${tag}`}
                             data-testid={`tag-chip-${node.id}-${index}`}
                             data-tag-chip-node={node.id}
-                            data-tag-chip-index={index}
+                            data-tag-chip-index={rawIndex}
                             className={`tag-chip${isTagChipSelected(node.id, tag, "node") ? " selected" : ""}${
                               animatedTagChip?.nodeId === node.id && animatedTagChip?.tag === tag ? " animate-in" : ""
-                            }${tagChipShiftClass(node.id, index, "node")}`}
+                            }${tagChipShiftClass(node.id, rawIndex, "node")}`}
                             style={
-                              isTagChipSelected(node.id, tag, "node")
-                                ? { background: chipTheme.selectedBg, borderColor: chipTheme.selectedBorder, color: chipTheme.selectedText }
-                                : { background: chipTheme.bg, borderColor: chipTheme.border, color: chipTheme.text }
+                              styleTagPreviews
+                                ? styleTagPreviewChipStyle(
+                                    tag,
+                                    isTagChipSelected(node.id, tag, "node"),
+                                    rawStyleByTag,
+                                    defaultStyleProps,
+                                    styleProps,
+                                    chipTheme
+                                  )
+                                : isTagChipSelected(node.id, tag, "node")
+                                  ? { background: chipTheme.selectedBg, borderColor: chipTheme.selectedBorder, color: chipTheme.selectedText }
+                                  : { background: chipTheme.bg, borderColor: chipTheme.border, color: chipTheme.text }
                             }
                             onClick={(event) => {
                               event.stopPropagation();
@@ -3335,8 +3725,8 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                                 : [];
                               pendingTagChipDragRef.current = {
                                 nodeId: node.id,
-                                fromIndex: index,
-                                movingIndices: selectedIndices.length > 1 ? selectedIndices : [index],
+                                fromIndex: rawIndex,
+                                movingIndices: selectedIndices.length > 1 ? selectedIndices : [rawIndex],
                                 tag,
                                 surface: "node",
                                 startClientX: event.clientX,
@@ -3345,18 +3735,18 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                             }}
                             onMouseEnter={() => {
                               setDraggingTagChip((current) =>
-                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: index } : current
+                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: rawIndex } : current
                               );
                             }}
                             onMouseMove={() => {
                               setDraggingTagChip((current) =>
-                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: index } : current
+                                current && current.nodeId === node.id && current.surface === "node" ? { ...current, hoverIndex: rawIndex } : current
                               );
                             }}
                             onMouseUp={(event) => {
                               event.stopPropagation();
                               pendingTagChipDragRef.current = null;
-                              commitCanvasTagDrag(index);
+                              commitCanvasTagDrag(rawIndex);
                             }}
                             onPointerUp={(event) => {
                               event.stopPropagation();
@@ -3364,7 +3754,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                               commitCanvasTagDragFromPoint(event.clientX, event.clientY);
                             }}
                           >
-                            {tag}
+                            {tagChipLabel(tag, resolvedStyleByTag, styleTagPreviews)}
                           </span>
                         ))}
                         {visibleTags.hasOverflow ? (
@@ -3396,6 +3786,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
               <div
                 className="canvas-node-resize-handle"
                 data-testid={`node-resize-${node.id}`}
+                style={hideResizeCorner ? { opacity: 0 } : undefined}
                 onMouseDown={(event) => onResizeHandleMouseDown(event, node)}
               />
             ) : null}
@@ -3404,7 +3795,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 type="button"
                 className="canvas-node-link-handle"
                 data-testid={`node-link-handle-${node.id}`}
-                style={nodeLinkHandleStyle(styleProps.bg)}
+                style={nodeLinkHandleStyle(styleProps.bg, viewport.scale)}
                 onMouseDown={(event) => onLinkHandleMouseDown(event, node)}
                 onClick={(event) => onLinkHandleClick(event, node)}
                 aria-label={`Create link from ${node.title}`}
@@ -3427,196 +3818,207 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         </div>
       ) : null}
 
-      {bodyEditorNode && anchoredBodyEditorMetrics ? (
-        <div
-          ref={bodyEditorPopoverRef}
-          className="node-body-popover"
-          data-node-body-popover={bodyEditorNode.id}
-          data-testid={`node-body-popover-${bodyEditorNode.id}`}
-          style={{
-            left: anchoredBodyEditorMetrics.left,
-            top: anchoredBodyEditorMetrics.top,
-            width: anchoredBodyEditorMetrics.width,
-            height: anchoredBodyEditorMetrics.height
-          }}
-          onMouseDown={(event) => {
-            event.stopPropagation();
-            const rect = event.currentTarget.getBoundingClientRect();
-            const nearResizeCorner = rect.right - event.clientX <= 22 && rect.bottom - event.clientY <= 22;
-            if (nearResizeCorner) {
-              setAnchoredBodyResizing(true);
-              appendBodyDebug("anchored.resize.start", {
-                nodeId: bodyEditorNode.id,
-                x: event.clientX,
-                y: event.clientY,
-                width: Math.round(rect.width),
-                height: Math.round(rect.height)
-              });
-            } else {
-              setAnchoredBodyResizing(false);
-            }
-          }}
-          onMouseUp={(event) => {
-            const target = event.currentTarget;
-            const rect = target.getBoundingClientRect();
-            setBodyEditorSizeByNodeId((current) => ({
-              ...current,
-              [bodyEditorNode.id]: {
-                width: Math.round(rect.width),
-                height: Math.round(rect.height)
-              }
-            }));
-            appendBodyDebug("anchored.resize.commit.mouseup", {
-              nodeId: bodyEditorNode.id,
-              width: Math.round(rect.width),
-              height: Math.round(rect.height)
-            });
-            setAnchoredBodyResizing(false);
-          }}
-          onPointerUp={(event) => {
-            const target = event.currentTarget;
-            const rect = target.getBoundingClientRect();
-            setBodyEditorSizeByNodeId((current) => ({
-              ...current,
-              [bodyEditorNode.id]: {
-                width: Math.round(rect.width),
-                height: Math.round(rect.height)
-              }
-            }));
-            appendBodyDebug("anchored.resize.commit.pointerup", {
-              nodeId: bodyEditorNode.id,
-              width: Math.round(rect.width),
-              height: Math.round(rect.height)
-            });
-            setAnchoredBodyResizing(false);
-            event.stopPropagation();
-          }}
-        >
-          <div
-            className="node-body-popover-grab"
-            data-testid={`node-body-popover-tearoff-grab-${bodyEditorNode.id}`}
-            aria-label={`Tear off body editor for ${bodyEditorNode.title}`}
-            onMouseDown={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              suppressGrabClickRef.current = false;
-              setTearOffGrab({
-                nodeId: bodyEditorNode.id,
-                startX: event.clientX,
-                startY: event.clientY
-              });
-            }}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              if (suppressGrabClickRef.current) {
+      <div className="canvas-overlay-layer">
+        {bodyEditorNode && anchoredBodyEditorMetrics ? (
+          <>
+            <div
+              ref={bodyEditorPopoverRef}
+              className="node-body-popover"
+              data-node-body-popover={bodyEditorNode.id}
+              data-testid={`node-body-popover-${bodyEditorNode.id}`}
+              style={{
+                left: anchoredBodyEditorMetrics.left,
+                top: anchoredBodyEditorMetrics.top,
+                width: anchoredBodyEditorMetrics.width,
+                height: anchoredBodyEditorMetrics.height
+              }}
+              onMouseDown={(event) => {
+                event.stopPropagation();
+                const rect = event.currentTarget.getBoundingClientRect();
+                const nearResizeCorner = rect.right - event.clientX <= 22 && rect.bottom - event.clientY <= 22;
+                if (nearResizeCorner) {
+                  setAnchoredBodyResizing(true);
+                  appendBodyDebug("anchored.resize.start", {
+                    nodeId: bodyEditorNode.id,
+                    x: event.clientX,
+                    y: event.clientY,
+                    width: Math.round(rect.width),
+                    height: Math.round(rect.height)
+                  });
+                } else {
+                  setAnchoredBodyResizing(false);
+                }
+              }}
+              onMouseUp={(event) => {
+                const target = event.currentTarget;
+                const rect = target.getBoundingClientRect();
+                setBodyEditorSizeByNodeId((current) => ({
+                  ...current,
+                  [bodyEditorNode.id]: {
+                    width: Math.round(rect.width),
+                    height: Math.round(rect.height)
+                  }
+                }));
+                appendBodyDebug("anchored.resize.commit.mouseup", {
+                  nodeId: bodyEditorNode.id,
+                  width: Math.round(rect.width),
+                  height: Math.round(rect.height)
+                });
+                setAnchoredBodyResizing(false);
+              }}
+              onPointerUp={(event) => {
+                const target = event.currentTarget;
+                const rect = target.getBoundingClientRect();
+                setBodyEditorSizeByNodeId((current) => ({
+                  ...current,
+                  [bodyEditorNode.id]: {
+                    width: Math.round(rect.width),
+                    height: Math.round(rect.height)
+                  }
+                }));
+                appendBodyDebug("anchored.resize.commit.pointerup", {
+                  nodeId: bodyEditorNode.id,
+                  width: Math.round(rect.width),
+                  height: Math.round(rect.height)
+                });
+                setAnchoredBodyResizing(false);
+                event.stopPropagation();
+              }}
+            >
+            <div
+              className="node-body-popover-grab"
+              data-testid={`node-body-popover-tearoff-grab-${bodyEditorNode.id}`}
+              aria-label={`Tear off body editor for ${bodyEditorNode.title}`}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
                 suppressGrabClickRef.current = false;
-                return;
-              }
-              void tearOffBodyEditor(bodyEditorNode);
-            }}
-          />
-          <MarkdownBodyEditor
-            ref={bodyEditorRef}
-            className="node-body-popover-editor"
-            testId={`node-body-editor-${bodyEditorNode.id}`}
-            value={bodyEditorNode.body}
-            style={{
-              fontFamily: styleTextFont(resolvedStyleByNodeId[bodyEditorNode.id])
-            }}
-            onChange={(nextValue, caret) => {
-              setNodeBody(bodyEditorNode.id, nextValue);
-              const query = findTagQuery(nextValue, caret);
-              const anchor = bodyEditorRef.current?.getCursorClientRect(caret);
-              if (query && anchor) {
-                setBodyInlineTagState({ nodeId: bodyEditorNode.id, query, anchor });
-              } else {
-                setBodyInlineTagState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
-              }
-            }}
-            onKeyDown={(event, currentValue, cursor) => {
-              if (bodyInlineTagState?.nodeId === bodyEditorNode.id) {
-                if (event.key === "ArrowDown") {
-                  event.preventDefault();
-                  if (bodyInlineTagOptions.length > 0) {
-                    setBodyInlineTagIndex((value) => (value + 1) % bodyInlineTagOptions.length);
-                  }
+                setTearOffGrab({
+                  nodeId: bodyEditorNode.id,
+                  startX: event.clientX,
+                  startY: event.clientY
+                });
+              }}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (suppressGrabClickRef.current) {
+                  suppressGrabClickRef.current = false;
                   return;
                 }
-                if (event.key === "ArrowUp") {
-                  event.preventDefault();
-                  if (bodyInlineTagOptions.length > 0) {
-                    setBodyInlineTagIndex((value) => (value - 1 + bodyInlineTagOptions.length) % bodyInlineTagOptions.length);
-                  }
-                  return;
+                void tearOffBodyEditor(bodyEditorNode);
+              }}
+            />
+            <MarkdownBodyEditor
+              ref={bodyEditorRef}
+              className="node-body-popover-editor"
+              testId={`node-body-editor-${bodyEditorNode.id}`}
+              value={bodyEditorNode.body}
+              style={{
+                fontFamily: styleTextFont(resolvedStyleByNodeId[bodyEditorNode.id])
+              }}
+              onChange={(nextValue, caret) => {
+                setNodeBody(bodyEditorNode.id, nextValue);
+                const query = findTagQuery(nextValue, caret);
+                const anchor = bodyEditorRef.current?.getCursorClientRect(caret);
+                if (query && anchor) {
+                  setBodyInlineTagState({ nodeId: bodyEditorNode.id, query, anchor });
+                } else {
+                  setBodyInlineTagState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
                 }
-                if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
-                  event.preventDefault();
-                  if (commitBodyInlineTag(undefined, event.key)) {
+              }}
+              onKeyDown={(event, currentValue, cursor) => {
+                if (bodyInlineTagState?.nodeId === bodyEditorNode.id) {
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    if (bodyInlineTagOptions.length > 0) {
+                      setBodyInlineTagIndex((value) => (value + 1) % bodyInlineTagOptions.length);
+                    }
+                    return;
+                  }
+                  if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    if (bodyInlineTagOptions.length > 0) {
+                      setBodyInlineTagIndex((value) => (value - 1 + bodyInlineTagOptions.length) % bodyInlineTagOptions.length);
+                    }
+                    return;
+                  }
+                  if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                    event.preventDefault();
+                    if (commitBodyInlineTag(undefined, event.key)) {
+                      return;
+                    }
+                  }
+                }
+                if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                  const next = commitBodyTag(bodyEditorNode.id, currentValue, cursor, event.key);
+                  if (next != null) {
+                    event.preventDefault();
+                    setNodeBody(bodyEditorNode.id, next);
+                    setBodyInlineTagState(null);
+                    setBodyInlineTagIndex(0);
                     return;
                   }
                 }
-              }
-              if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
-                const next = commitBodyTag(bodyEditorNode.id, currentValue, cursor, event.key);
-                if (next != null) {
+                if (event.key === "Escape") {
                   event.preventDefault();
-                  setNodeBody(bodyEditorNode.id, next);
-                  setBodyInlineTagState(null);
-                  setBodyInlineTagIndex(0);
-                  return;
+                  if (bodyInlineTagState?.nodeId === bodyEditorNode.id) {
+                    setBodyInlineTagState(null);
+                    setBodyInlineTagIndex(0);
+                    return;
+                  }
+                  setNodeTagPopover(null);
+                  setBodyEditorNodeId(null);
                 }
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
+              }}
+              onBlur={(currentValue, cursor) => {
                 if (bodyInlineTagState?.nodeId === bodyEditorNode.id) {
-                  setBodyInlineTagState(null);
-                  setBodyInlineTagIndex(0);
-                  return;
+                  const committed = commitBodyInlineTag();
+                  if (!committed) {
+                    const next = commitBodyTag(bodyEditorNode.id, currentValue, cursor);
+                    if (next != null) setNodeBody(bodyEditorNode.id, next);
+                  }
                 }
-                setNodeTagPopover(null);
-                setBodyEditorNodeId(null);
-              }
-            }}
-            onBlur={(currentValue, cursor) => {
-              if (bodyInlineTagState?.nodeId === bodyEditorNode.id) {
-                const committed = commitBodyInlineTag();
-                if (!committed) {
-                  const next = commitBodyTag(bodyEditorNode.id, currentValue, cursor);
-                  if (next != null) setNodeBody(bodyEditorNode.id, next);
-                }
-              }
-              setBodyInlineTagState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
-            }}
-          />
-          {bodyInlineTagState?.nodeId === bodyEditorNode.id ? (
+                setBodyInlineTagState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
+              }}
+            />
+            {bodyInlineTagState?.nodeId === bodyEditorNode.id ? (
+              <div
+                className="tag-suggest-popover tag-suggest-inline"
+                data-testid={`tag-suggestions-body-inline-${bodyEditorNode.id}`}
+                onWheelCapture={(event) => {
+                  event.stopPropagation();
+                }}
+                style={{
+                  left: bodyInlineTagState.anchor.left,
+                  top: bodyInlineTagState.anchor.top + bodyInlineTagState.anchor.height + 4
+                }}
+              >
+                {(bodyInlineTagOptions.length > 0 ? bodyInlineTagOptions : [`#${bodyInlineTagState.query.query}`]).map((tag, index) => (
+                  <button
+                    type="button"
+                    key={tag}
+                    className={`${index === bodyInlineTagIndex ? "active" : ""}${bodyInlineTagCreateTag === tag ? " create-option" : ""}`}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      commitBodyInlineTag(tag);
+                    }}
+                  >
+                    {bodyInlineTagCreateTag === tag ? `Create ${tag}` : tag}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <div
-              className="tag-suggest-popover tag-suggest-inline"
-              data-testid={`tag-suggestions-body-inline-${bodyEditorNode.id}`}
-              onWheelCapture={(event) => {
-                event.stopPropagation();
-              }}
-              style={{
-                left: bodyInlineTagState.anchor.left,
-                top: bodyInlineTagState.anchor.top + bodyInlineTagState.anchor.height + 4
-              }}
+              className="node-body-popover-tags"
+              data-testid={`node-details-tags-${bodyEditorNode.id}`}
+              ref={
+                styleExplanationSurface?.kind === "popover" && styleExplanationSurface.nodeId === bodyEditorNode.id
+                  ? styleExplanationRef
+                  : undefined
+              }
             >
-              {(bodyInlineTagOptions.length > 0 ? bodyInlineTagOptions : [`#${bodyInlineTagState.query.query}`]).map((tag, index) => (
-                <button
-                  type="button"
-                  key={tag}
-                  className={`${index === bodyInlineTagIndex ? "active" : ""}${bodyInlineTagCreateTag === tag ? " create-option" : ""}`}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    commitBodyInlineTag(tag);
-                  }}
-                >
-                  {bodyInlineTagCreateTag === tag ? `Create ${tag}` : tag}
-                </button>
-              ))}
-            </div>
-          ) : null}
-          <div className="node-body-popover-tags" data-testid={`node-details-tags-${bodyEditorNode.id}`}>
+            <div className="node-style-explain-toolbar">
             {nodeTagPopoverAssigned.length > 0 ? (
               <div
                 ref={tagPopoverAssignedRef}
@@ -3625,11 +4027,11 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 }`}
                 data-testid={`node-tag-popover-assigned-${bodyEditorNode.id}`}
               >
-                {nodeTagPopoverAssigned.map((tag, index) => (
+                {nodeTagPopoverAssigned.map(({ tag, rawIndex }) => (
                   <span
                     key={`assigned-${bodyEditorNode.id}-${tag}`}
                     data-tag-chip-node={bodyEditorNode.id}
-                    data-tag-chip-index={index}
+                    data-tag-chip-index={rawIndex}
                     ref={(element) => {
                       const key = `${bodyEditorNode.id}:${tag}`;
                       if (element) {
@@ -3638,36 +4040,45 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         tagPopoverChipRefs.current.delete(key);
                       }
                     }}
-                    className={`tag-chip node-tag-popover-chip${isTagChipSelected(bodyEditorNode.id, tag, "popover") ? " selected" : ""}${tagChipShiftClass(bodyEditorNode.id, index, "popover")}`}
+                    className={`tag-chip node-tag-popover-chip${isTagChipSelected(bodyEditorNode.id, tag, "popover") ? " selected" : ""}${tagChipShiftClass(bodyEditorNode.id, rawIndex, "popover")}`}
                     style={
-                      isTagChipSelected(bodyEditorNode.id, tag, "popover")
-                        ? {
-                            background: bodyEditorChipTheme.selectedBg,
-                            borderColor: bodyEditorChipTheme.selectedBorder,
-                            color: bodyEditorChipTheme.selectedText
-                          }
-                        : {
-                            background: bodyEditorChipTheme.bg,
-                            borderColor: bodyEditorChipTheme.border,
-                            color: bodyEditorChipTheme.text
-                          }
+                      styleTagPreviews
+                        ? styleTagPreviewChipStyle(
+                            tag,
+                            isTagChipSelected(bodyEditorNode.id, tag, "popover"),
+                            rawStyleByTag,
+                            defaultStyleProps,
+                            bodyEditorNodeStyleProps,
+                            bodyEditorChipTheme
+                          )
+                        : isTagChipSelected(bodyEditorNode.id, tag, "popover")
+                          ? {
+                              background: bodyEditorChipTheme.selectedBg,
+                              borderColor: bodyEditorChipTheme.selectedBorder,
+                              color: bodyEditorChipTheme.selectedText
+                            }
+                          : {
+                              background: bodyEditorChipTheme.bg,
+                              borderColor: bodyEditorChipTheme.border,
+                              color: bodyEditorChipTheme.text
+                            }
                     }
                     onClick={(event) => {
-                      if ((event.target as HTMLElement | null)?.closest(".node-tag-popover-chip-remove")) {
+                      if (isPopoverChipRemoveTarget(event.target)) {
                         return;
                       }
                       event.stopPropagation();
                       applyTagChipSelectionFromClick(event, bodyEditorNode.id, tag, "popover");
                     }}
                     onDoubleClick={(event) => {
-                      if ((event.target as HTMLElement | null)?.closest(".node-tag-popover-chip-remove")) {
+                      if (isPopoverChipRemoveTarget(event.target)) {
                         return;
                       }
                       event.stopPropagation();
                       onTagChipDoubleClick?.(tag);
                     }}
                     onMouseDown={(event) => {
-                      if ((event.target as HTMLElement | null)?.closest(".node-tag-popover-chip-remove")) {
+                      if (isPopoverChipRemoveTarget(event.target)) {
                         return;
                       }
                       event.stopPropagation();
@@ -3678,8 +4089,8 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         : [];
                       pendingTagChipDragRef.current = {
                         nodeId: bodyEditorNode.id,
-                        fromIndex: index,
-                        movingIndices: selectedIndices.length > 1 ? selectedIndices : [index],
+                        fromIndex: rawIndex,
+                        movingIndices: selectedIndices.length > 1 ? selectedIndices : [rawIndex],
                         tag,
                         surface: "popover",
                         startClientX: event.clientX,
@@ -3689,19 +4100,19 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     onMouseEnter={() => {
                       setDraggingTagChip((current) =>
                         current && current.nodeId === bodyEditorNode.id && current.surface === "popover"
-                          ? { ...current, hoverIndex: index }
+                          ? { ...current, hoverIndex: rawIndex }
                           : current
                       );
                     }}
                     onMouseMove={() => {
                       setDraggingTagChip((current) =>
                         current && current.nodeId === bodyEditorNode.id && current.surface === "popover"
-                          ? { ...current, hoverIndex: index }
+                          ? { ...current, hoverIndex: rawIndex }
                           : current
                       );
                     }}
                   >
-                    <span>{tag}</span>
+                    <span>{tagChipLabel(tag, resolvedStyleByTag, styleTagPreviews)}</span>
                     <button
                       type="button"
                       className="node-tag-popover-chip-remove"
@@ -3709,6 +4120,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         event.preventDefault();
                         event.stopPropagation();
                         pendingTagChipDragRef.current = null;
+                        removeTagFromNode(bodyEditorNode.id, tag);
                       }}
                       onMouseDown={(event) => {
                         event.preventDefault();
@@ -3719,7 +4131,6 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                         event.preventDefault();
                         event.stopPropagation();
                         pendingTagChipDragRef.current = null;
-                        removeTagFromNode(bodyEditorNode.id, tag);
                       }}
                       aria-label={`Remove ${tag}`}
                     >
@@ -3729,10 +4140,31 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 ))}
               </div>
             ) : null}
+              <button
+                type="button"
+                className={`node-style-explain-button${
+                  styleExplanationSurface?.kind === "popover" && styleExplanationSurface.nodeId === bodyEditorNode.id ? " active" : ""
+                }`}
+                data-testid={`node-body-popover-explain-button-${bodyEditorNode.id}`}
+                aria-label="Show style sources"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setStyleExplanationAnchor(computeStyleExplanationAnchor(rect));
+                  setStyleExplanationSurface((current) =>
+                    current?.kind === "popover" && current.nodeId === bodyEditorNode.id ? null : { kind: "popover", nodeId: bodyEditorNode.id }
+                  );
+                }}
+              >
+                ?
+              </button>
+            </div>
             <div className="node-body-popover-tag-picker" data-testid={`node-tag-picker-${bodyEditorNode.id}`}>
               <div className="node-tag-popover-input-wrap">
                 <span className="node-tag-popover-input-prefix">#</span>
                 <input
+                  className="node-tag-input"
                   ref={nodeTagInputRef}
                   data-testid={`node-tag-popover-input-${bodyEditorNode.id}`}
                   autoComplete="off"
@@ -3796,27 +4228,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     }
                     if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
                       event.preventDefault();
-                      const immediateQuery =
-                        event.currentTarget.value.replace(/^#+/, "").trim() ||
-                        nodeTagInputQueryRef.current.trim() ||
-                        (nodeTagPopover?.nodeId === bodyEditorNode.id ? nodeTagPopover.query.trim() : "");
-                      if (!immediateQuery) {
-                        return;
-                      }
-                      const immediateMatched = matchingTags(allKnownTags, immediateQuery).filter(
-                        (tag) => !nodeTagPopoverAssigned.includes(tag)
-                      );
-                      const immediateCreate = (() => {
-                        const normalized = normalizeNodeTag(immediateQuery);
-                        if (!normalized) return null;
-                        if (allKnownTags.includes(normalized) || nodeTagPopoverAssigned.includes(normalized)) return null;
-                        return normalized;
-                      })();
-                      const immediateOptions = [...(immediateCreate ? [immediateCreate] : []), ...immediateMatched];
-                      if (immediateOptions.length > 0) {
-                        const activeIndex = Math.max(0, nodeTagPopover?.activeIndex ?? 0);
-                        commitNodeTagPopoverTag(immediateOptions[Math.min(activeIndex, immediateOptions.length - 1)]);
-                      }
+                      commitNodeTagPopoverOption();
                       return;
                     }
                     if (event.key === "Escape") {
@@ -3850,6 +4262,11 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     type="button"
                     key={`option-${bodyEditorNode.id}-${tag}`}
                     className={nodeTagPopover?.activeIndex === index ? "active" : ""}
+                    onMouseEnter={() => {
+                      setNodeTagPopover((current) =>
+                        current && current.nodeId === bodyEditorNode.id ? { ...current, activeIndex: index } : current
+                      );
+                    }}
                     onMouseDown={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -3862,98 +4279,224 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 {nodeTagPopoverOptions.length === 0 ? <div className="node-tag-popover-empty">No matching tags</div> : null}
               </div>
             ) : null}
-          </div>
-        </div>
-      ) : null}
+            </div>
+            </div>
+            {styleExplanationSurface?.kind === "popover" && styleExplanationSurface.nodeId === bodyEditorNode.id ? (
+              <div
+                className="node-style-explain-popover"
+                data-testid={`node-body-popover-explain-panel-${bodyEditorNode.id}`}
+                ref={styleExplanationPopoverRef}
+                style={styleExplanationAnchor ? { left: styleExplanationAnchor.left, top: styleExplanationAnchor.top } : undefined}
+              >
+                {bodyEditorStyleExplanation.length > 0 ? (
+                  bodyEditorStyleExplanation.map((entry) => (
+                    <div key={entry.label} className="inspector-node-explain-row">
+                      <span className="inspector-node-explain-label">{entry.label}</span>
+                      <div className="inspector-node-explain-sources">
+                        {entry.tags.map((tag) => (
+                          <button
+                            key={`${entry.label}-${tag}`}
+                            type="button"
+                            className="inspector-node-explain-tag"
+                            onClick={() => {
+                              setStyleExplanationSurface(null);
+                              onTagChipDoubleClick?.(tag);
+                            }}
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="inspector-node-explain-empty">All current node styling is falling back to the default style.</div>
+                )}
+              </div>
+            ) : null}
+          </>
+        ) : null}
 
-      {tornOffEditors.map((editor) => {
-        const node = nodeById.get(editor.nodeId);
-        if (!node) return null;
-        return (
-          <div
-            key={`tearoff-${editor.nodeId}`}
-            className="node-body-popover node-body-popover-tearoff"
-            data-node-body-tearoff={editor.nodeId}
-            data-testid={`node-body-tearoff-${editor.nodeId}`}
-            style={{
-              left: editor.left,
-              top: editor.top,
-              width: editor.width,
-              height: editor.height
-            }}
-            onMouseDown={(event) => event.stopPropagation()}
-            onMouseUp={(event) => {
-              const target = event.currentTarget;
-              const rect = target.getBoundingClientRect();
-              setTornOffEditors((current) =>
-                current.map((entry) =>
-                  entry.nodeId === editor.nodeId
-                    ? {
-                        ...entry,
-                        width: Math.round(rect.width),
-                        height: Math.round(rect.height)
-                      }
-                    : entry
-                )
-              );
-            }}
-          >
+        {tornOffEditors.map((editor) => {
+          const node = nodeById.get(editor.nodeId);
+          if (!node) return null;
+          const styleProps = resolvedStyleByNodeId[editor.nodeId] ?? defaultStyleProps;
+          const chipTheme = chipThemeForNodeFill(styleProps.bg);
+          const visibleTags = userVisibleNodeTagEntries(node.tags);
+          const styleExplanation = resolveNodeStyleExplanation(node, rawStyleByTag, showMultipleEmoji);
+          return (
+            <Fragment key={`tearoff-fragment-${editor.nodeId}`}>
             <div
-              className="node-body-popover-header"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                setTornOffDrag({
-                  nodeId: editor.nodeId,
-                  startX: event.clientX,
-                  startY: event.clientY,
-                  originLeft: editor.left,
-                  originTop: editor.top
-                });
+              className="node-body-popover node-body-popover-tearoff"
+              data-node-body-tearoff={editor.nodeId}
+              data-testid={`node-body-tearoff-${editor.nodeId}`}
+              style={{
+                left: editor.left,
+                top: editor.top,
+                width: editor.width,
+                height: editor.height
+              }}
+              onMouseDown={(event) => event.stopPropagation()}
+              onMouseUp={(event) => {
+                const target = event.currentTarget;
+                const rect = target.getBoundingClientRect();
+                setTornOffEditors((current) =>
+                  current.map((entry) =>
+                    entry.nodeId === editor.nodeId
+                      ? {
+                          ...entry,
+                          width: Math.round(rect.width),
+                          height: Math.round(rect.height)
+                        }
+                      : entry
+                  )
+                );
               }}
             >
-              <span>{node.title}</span>
-              <div className="node-body-popover-actions">
-                <button
-                  type="button"
-                  className="node-body-popover-action"
-                  data-testid={`node-body-tearoff-close-${editor.nodeId}`}
-                  onMouseDown={(event) => {
-                    event.stopPropagation();
-                  }}
-                  onClick={() => setTornOffEditors((current) => current.filter((entry) => entry.nodeId !== editor.nodeId))}
-                  aria-label={`Close body editor for ${node.title}`}
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-            <MarkdownBodyEditor
-              className="node-body-popover-editor"
-              testId={`node-body-tearoff-editor-${editor.nodeId}`}
-              value={node.body}
-              style={{
-                fontFamily: styleTextFont(resolvedStyleByNodeId[editor.nodeId])
-              }}
-              onChange={(nextValue) => setNodeBody(editor.nodeId, nextValue)}
-              onKeyDown={(event, currentValue, cursor) => {
-                if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
-                  const next = commitBodyTag(editor.nodeId, currentValue, cursor, event.key);
-                  if (next != null) {
-                    event.preventDefault();
-                    setNodeBody(editor.nodeId, next);
-                    return;
-                  }
-                }
-                if (event.key === "Escape") {
+              <div
+                className="node-body-popover-header"
+                onMouseDown={(event) => {
                   event.preventDefault();
-                  setTornOffEditors((current) => current.filter((entry) => entry.nodeId !== editor.nodeId));
-                }
-              }}
-            />
-          </div>
-        );
-      })}
+                  event.stopPropagation();
+                  setTornOffDrag({
+                    nodeId: editor.nodeId,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    originLeft: editor.left,
+                    originTop: editor.top
+                  });
+                }}
+              >
+                <span>{node.title}</span>
+                <div className="node-body-popover-actions">
+                  <button
+                    type="button"
+                    className="node-body-popover-action"
+                    data-testid={`node-body-tearoff-close-${editor.nodeId}`}
+                    onMouseDown={(event) => {
+                      event.stopPropagation();
+                    }}
+                    onClick={() => setTornOffEditors((current) => current.filter((entry) => entry.nodeId !== editor.nodeId))}
+                    aria-label={`Close body editor for ${node.title}`}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+              <MarkdownBodyEditor
+                className="node-body-popover-editor"
+                testId={`node-body-tearoff-editor-${editor.nodeId}`}
+                value={node.body}
+                style={{
+                  fontFamily: styleTextFont(resolvedStyleByNodeId[editor.nodeId])
+                }}
+                onChange={(nextValue) => setNodeBody(editor.nodeId, nextValue)}
+                onKeyDown={(event, currentValue, cursor) => {
+                  if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                    const next = commitBodyTag(editor.nodeId, currentValue, cursor, event.key);
+                    if (next != null) {
+                      event.preventDefault();
+                      setNodeBody(editor.nodeId, next);
+                      return;
+                    }
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setTornOffEditors((current) => current.filter((entry) => entry.nodeId !== editor.nodeId));
+                  }
+                }}
+              />
+              {visibleTags.length > 0 || styleExplanation.length > 0 ? (
+                <div
+                  className="node-body-popover-tags"
+                  data-testid={`node-body-tearoff-tags-${editor.nodeId}`}
+                  ref={
+                    styleExplanationSurface?.kind === "tearoff" && styleExplanationSurface.nodeId === editor.nodeId
+                      ? styleExplanationRef
+                      : undefined
+                  }
+                >
+                  <div className="node-style-explain-toolbar">
+                  <div className="inspector-node-tags-row">
+                    {visibleTags.map(({ tag }) => (
+                      <span
+                        key={`tearoff-tag-${editor.nodeId}-${tag}`}
+                        className="tag-chip node-tag-popover-chip"
+                        style={
+                          styleTagPreviews
+                            ? styleTagPreviewChipStyle(tag, false, rawStyleByTag, defaultStyleProps, styleProps, chipTheme)
+                            : {
+                                background: chipTheme.bg,
+                                borderColor: chipTheme.border,
+                                color: chipTheme.text
+                              }
+                        }
+                      >
+                        {tagChipLabel(tag, resolvedStyleByTag, styleTagPreviews)}
+                      </span>
+                    ))}
+                  </div>
+                    <button
+                      type="button"
+                      className={`node-style-explain-button${
+                        styleExplanationSurface?.kind === "tearoff" && styleExplanationSurface.nodeId === editor.nodeId ? " active" : ""
+                      }`}
+                      data-testid={`node-body-tearoff-explain-button-${editor.nodeId}`}
+                      aria-label="Show style sources"
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setStyleExplanationAnchor(computeStyleExplanationAnchor(rect));
+                        setStyleExplanationSurface((current) =>
+                          current?.kind === "tearoff" && current.nodeId === editor.nodeId ? null : { kind: "tearoff", nodeId: editor.nodeId }
+                        );
+                      }}
+                    >
+                      ?
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+            {styleExplanationSurface?.kind === "tearoff" && styleExplanationSurface.nodeId === editor.nodeId ? (
+              <div
+                key={`tearoff-explain-${editor.nodeId}`}
+                className="node-style-explain-popover"
+                data-testid={`node-body-tearoff-explain-panel-${editor.nodeId}`}
+                ref={styleExplanationPopoverRef}
+                style={styleExplanationAnchor ? { left: styleExplanationAnchor.left, top: styleExplanationAnchor.top } : undefined}
+              >
+                {styleExplanation.length > 0 ? (
+                  styleExplanation.map((entry) => (
+                    <div key={entry.label} className="inspector-node-explain-row">
+                      <span className="inspector-node-explain-label">{entry.label}</span>
+                      <div className="inspector-node-explain-sources">
+                        {entry.tags.map((tag) => (
+                          <button
+                            key={`${entry.label}-${tag}`}
+                            type="button"
+                            className="inspector-node-explain-tag"
+                            onClick={() => {
+                              setStyleExplanationSurface(null);
+                              onTagChipDoubleClick?.(tag);
+                            }}
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="inspector-node-explain-empty">All current node styling is falling back to the default style.</div>
+                )}
+              </div>
+            ) : null}
+            </Fragment>
+          );
+        })}
+      </div>
 
       {lassoRect && lassoRect.width > 2 && lassoRect.height > 2 ? (
         <div

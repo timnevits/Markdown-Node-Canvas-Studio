@@ -1,4 +1,4 @@
-# tests/fixtures/13_code_fence_variants_and_info_string.mnc.md
+# tests/fixtures/13_code_fence_variants_and_info_string.mncanvas
 # Purpose: Verify both fence variants are supported (``` and ~~~) and info strings do not affect behavior.
 # Expected (when fences are treated as code fences):
 # - Only edge A01 -> A04 exists

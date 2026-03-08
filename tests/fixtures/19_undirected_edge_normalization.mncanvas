@@ -1,4 +1,4 @@
-# tests/fixtures/19_undirected_edge_normalization.mnc.md
+# tests/fixtures/19_undirected_edge_normalization.mncanvas
 # Purpose: If you normalize undirected edges, A - B and B - A should refer to the same undirected edge identity.
 # Recommended: normalize endpoints (min/max) for undirected edges.
 # Expected (with normalization):

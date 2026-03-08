@@ -1,4 +1,4 @@
-use crate::ast::{CanvasHeader, Document, EdgeOverride, Node, Rule, Style, Version};
+use crate::ast::{CanvasHeader, Document, DocumentSettings, EdgeOverride, Node, Rule, Style, Version};
 use regex::Regex;
 use std::collections::HashSet;
 use thiserror::Error;
@@ -21,6 +21,8 @@ pub enum ParseError {
     InvalidLink(String),
     #[error("malformed properties: {0}")]
     MalformedProps(String),
+    #[error("invalid document directive: {0}")]
+    InvalidDocumentDirective(String),
 }
 
 pub fn parse_document(input: &str) -> Result<Document, ParseError> {
@@ -43,6 +45,7 @@ pub fn parse_document(input: &str) -> Result<Document, ParseError> {
     let mut rules = Vec::new();
     let mut nodes = Vec::new();
     let mut edge_overrides = Vec::new();
+    let mut settings = DocumentSettings::default();
     let mut seen_node_ids: HashSet<String> = HashSet::new();
 
     while cursor < lines.len() {
@@ -96,6 +99,12 @@ pub fn parse_document(input: &str) -> Result<Document, ParseError> {
             continue;
         }
 
+        if let Some(doc_line) = line.strip_prefix("- doc: ") {
+            apply_document_settings(doc_line, &mut settings)?;
+            cursor += 1;
+            continue;
+        }
+
         if let Some(link_line) = line.strip_prefix("- link: ") {
             let edge = parse_link_line(link_line)?;
             edge_overrides.push(edge);
@@ -144,11 +153,44 @@ pub fn parse_document(input: &str) -> Result<Document, ParseError> {
 
     Ok(Document {
         header,
+        settings,
         styles,
         rules,
         nodes,
         edge_overrides,
     })
+}
+
+fn apply_document_settings(line: &str, settings: &mut DocumentSettings) -> Result<(), ParseError> {
+    let props = parse_props(line)?;
+    if props.is_empty() {
+        return Err(ParseError::InvalidDocumentDirective(line.to_string()));
+    }
+
+    for (key, value) in props {
+        let parsed = parse_bool_value(value.as_deref());
+        let Some(next) = parsed else {
+            return Err(ParseError::InvalidDocumentDirective(line.to_string()));
+        };
+        match key.as_str() {
+            "hideTagPreview" => settings.hide_tag_preview = next,
+            "hideTextPreview" => settings.hide_text_preview = next,
+            "hideResizeCorner" => settings.hide_resize_corner = next,
+            "showMultipleEmoji" => settings.show_multiple_emoji = next,
+            "showLineBreaksInTextPreview" => settings.show_line_breaks_in_text_preview = next,
+            _ => return Err(ParseError::InvalidDocumentDirective(line.to_string())),
+        }
+    }
+    Ok(())
+}
+
+fn parse_bool_value(value: Option<&str>) -> Option<bool> {
+    let normalized = value.unwrap_or("true").trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "" | "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 fn parse_canvas_header(line: &str) -> Result<CanvasHeader, ParseError> {

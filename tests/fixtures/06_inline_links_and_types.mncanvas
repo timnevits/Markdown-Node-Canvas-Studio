@@ -1,4 +1,4 @@
-# tests/fixtures/06_inline_links_and_types.mnc.md
+# tests/fixtures/06_inline_links_and_types.mncanvas
 # Purpose: Inline links create directed edges. Title attribute becomes default edge type.
 # Expected:
 # - Derived edges:

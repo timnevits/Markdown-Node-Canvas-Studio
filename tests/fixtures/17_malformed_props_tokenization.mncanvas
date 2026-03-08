@@ -1,4 +1,4 @@
-# tests/fixtures/17_malformed_props_tokenization.mnc.md
+# tests/fixtures/17_malformed_props_tokenization.mncanvas
 # Purpose: Define behavior for malformed property tokenization.
 # This fixture includes:
 # - unclosed quote

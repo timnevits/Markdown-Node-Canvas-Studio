@@ -78,7 +78,7 @@ This file tracks implementation changes that should be reflected in the formal M
 
 19. Link handle proximity and geometry
 - Status: implemented in canvas interactions/renderer.
-- Need in spec: link handle is a full circle centered on lower border (half in/half out), appears by cursor proximity to bottom-center region (including below node), independent of selection state.
+- Need in spec: link handle is a downward semicircle attached to the lower border, appears by cursor proximity to bottom-center region (including below node), independent of selection state.
 
 20. Transparent style values for fill and border
 - Status: implemented in tag inspector + renderer.
@@ -87,6 +87,10 @@ This file tracks implementation changes that should be reflected in the formal M
 21. Bezier ingress angle behavior at node borders
 - Status: implemented in edge geometry.
 - Need in spec: define endpoint tangent behavior: near side centers ingress/egress is near-perpendicular to border (about 90°), blending toward diagonal near corners (about 135° at corner) with smooth interpolation.
+
+22. Document-level canvas preview visibility toggles
+- Status: implemented in document inspector, renderer, and canonical save/load.
+- Need in spec: define document-state booleans `hideTagPreview`, `hideTextPreview`, and `hideResizeCorner` with default `false` when absent; canonical form serializes enabled flags via document directive and omits disabled/default values.
 
 ## Template For Future Entries
 

@@ -1,4 +1,4 @@
-# tests/fixtures/12_undirected_vs_directed.mnc.md
+# tests/fixtures/12_undirected_vs_directed.mncanvas
 # Purpose: Validate directed and undirected explicit links are both parsed and kept distinct.
 # Expected:
 # - Directed edge A01 -> A02 exists

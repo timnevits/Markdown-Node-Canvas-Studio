@@ -55,10 +55,21 @@ interface AppState {
   createNode: (x: number, y: number) => NodeId;
   setDocumentTitle: (title: string) => void;
   setDocumentBackground: (color: string) => void;
+  setDocumentViewSetting: (
+    key:
+      | "hideTagPreview"
+      | "hideTextPreview"
+      | "hideResizeCorner"
+      | "styleTagPreviews"
+      | "showMultipleEmoji"
+      | "showLineBreaksInTextPreview",
+    value: boolean
+  ) => void;
   addTagToNode: (id: NodeId, tag: string) => void;
   removeTagFromNode: (id: NodeId, tag: string) => void;
   moveTagOnNode: (id: NodeId, fromIndex: number, toIndex: number) => void;
   moveTagsOnNode: (id: NodeId, fromIndices: number[], toIndex: number) => void;
+  setNodeTags: (id: NodeId, tags: string[]) => void;
   setNodeTitle: (id: NodeId, title: string) => void;
   setNodeTitleWithLayout: (id: NodeId, title: string, width: number, height: number) => void;
   setNodeBody: (id: NodeId, body: string) => void;
@@ -85,7 +96,8 @@ function cloneDoc(doc: MncDocument): MncDocument {
     nodes: doc.nodes.map((node) => ({ ...node })),
     edges: doc.edges.map((edge) => ({ ...edge })),
     styles: (doc.styles ?? []).map((style) => ({ name: style.name, props: { ...style.props } })),
-    rules: (doc.rules ?? []).map((rule) => ({ ...rule }))
+    rules: (doc.rules ?? []).map((rule) => ({ ...rule })),
+    documentState: { ...(doc.documentState ?? {}) }
   };
 }
 
@@ -286,9 +298,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     set(() => ({ documentBackground: color }));
   },
 
+  setDocumentViewSetting: (key, value) => {
+    set((state) => {
+      if (state.isReadOnly) return state;
+      const current = Boolean(state.doc.documentState?.[key]);
+      if (current === value) return state;
+      const nextDoc = cloneDoc(state.doc);
+      nextDoc.documentState = {
+        ...(nextDoc.documentState ?? {}),
+        [key]: value
+      };
+      return { doc: nextDoc, history: pushHistory(state) };
+    });
+  },
+
   addTagToNode: (id, tag) => {
     const cleanTag = tag.trim().replace(/^([^#])/, "#$1");
-    if (!cleanTag || cleanTag === "#") return;
+    if (!cleanTag || cleanTag === "#" || cleanTag === DEFAULT_TAG_NAME) return;
     set((state) => {
       if (state.isReadOnly) return state;
       const nextDoc = cloneDoc(state.doc);
@@ -373,6 +399,33 @@ export const useAppStore = create<AppState>((set, get) => ({
       nextTags.splice(insertAt, 0, ...moved);
       if (nextTags.every((tag, index) => tag === node.tags![index])) return state;
       node.tags = nextTags;
+      return { doc: nextDoc, history: pushHistory(state) };
+    });
+  },
+
+  setNodeTags: (id, tags) => {
+    set((state) => {
+      if (state.isReadOnly) return state;
+      const nextDoc = cloneDoc(state.doc);
+      const node = nextDoc.nodes.find((entry) => entry.id === id);
+      if (!node) return state;
+      const normalized = tags
+        .map((tag) => tag.trim())
+        .filter(Boolean)
+        .map((tag) => (tag.startsWith("#") ? tag : `#${tag}`))
+        .filter((tag) => tag !== DEFAULT_TAG_NAME);
+      const unique: string[] = [];
+      const seen = new Set<string>();
+      for (const tag of normalized) {
+        if (seen.has(tag)) continue;
+        seen.add(tag);
+        unique.push(tag);
+      }
+      const current = node.tags ?? [];
+      if (current.length === unique.length && current.every((tag, index) => tag === unique[index])) {
+        return state;
+      }
+      node.tags = unique;
       return { doc: nextDoc, history: pushHistory(state) };
     });
   },
@@ -594,6 +647,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const payload = await openMncFileWithBackend();
     if (!payload) return false;
     await get().loadFromText(payload.content, payload.path);
+    const state = get();
+    if (state.validationError) {
+      throw new Error(state.validationError);
+    }
     return true;
   },
 
@@ -601,7 +658,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().isReadOnly) return false;
     const canonical = await get().exportCanonical();
     const doc = get().doc;
-    const suggested = `${doc.title.replace(/\s+/g, "-").toLowerCase()}.mnc.md`;
+    const suggested = `${doc.title.replace(/\s+/g, "-").toLowerCase()}.mncanvas`;
     const savedPath = await saveMncFileWithBackend(suggested, canonical, get().currentFilePath);
     if (savedPath) {
       set({ currentFilePath: savedPath });
@@ -613,7 +670,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   saveAsToBackend: async () => {
     if (get().isReadOnly) return false;
     const doc = get().doc;
-    const suggested = `${doc.title.replace(/\s+/g, "-").toLowerCase()}.mnc.md`;
+    const suggested = `${doc.title.replace(/\s+/g, "-").toLowerCase()}.mncanvas`;
     const chosenPath = await chooseSaveMncFileWithBackend(suggested);
     if (!chosenPath) return false;
     const canonical = await get().exportCanonical();

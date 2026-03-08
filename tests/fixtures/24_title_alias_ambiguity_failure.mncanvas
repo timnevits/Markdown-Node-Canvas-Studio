@@ -1,4 +1,4 @@
-# tests/fixtures/24_title_alias_ambiguity_failure.mnc.md
+# tests/fixtures/24_title_alias_ambiguity_failure.mncanvas
 # Purpose: Title alias fails when multiple nodes share the same title.
 # Expected: FAIL
 # Expected error code: E_ALIAS_AMBIGUOUS

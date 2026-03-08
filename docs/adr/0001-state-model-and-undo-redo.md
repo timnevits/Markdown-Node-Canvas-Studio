@@ -4,7 +4,7 @@
 - Status: Accepted
 
 ## Context
-The app must keep `.mnc.md` as source of truth while supporting predictable canvas interactions and testable edits.
+The app must keep `.mncanvas` as source of truth while supporting predictable canvas interactions and testable edits.
 
 ## Decision
 Use a single client store containing:

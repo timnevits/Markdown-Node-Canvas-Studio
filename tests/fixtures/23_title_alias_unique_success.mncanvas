@@ -1,4 +1,4 @@
-# tests/fixtures/23_title_alias_unique_success.mnc.md
+# tests/fixtures/23_title_alias_unique_success.mncanvas
 # Purpose: Title alias link resolves when title is unique.
 # Expected: PASS
 # Expected:
