@@ -8,11 +8,11 @@
 = canvas: Code Fence Inline Links v0.3
 
 == A01: Source
-This should be a real edge: [Real](mnc:A03 "Control")
+This should be a real edge: [[Real Target|Real]]
 
 ```
 This is code and should not produce an edge:
-[Fake](mnc:A02 "Control")
+[[Fake Target|Fake]]
 ```
 
 == A02: Fake Target

@@ -11,7 +11,7 @@
 == A01: CRLF Node
 Line 1
 Line 2
-Edge: [Go](mnc:A02 "Choice")
+Edge: [[Target|Go]]
 Line 4
 
 == A02: Target

@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import emojiData from "@emoji-mart/data";
 import { Picker as EmojiMartPicker } from "emoji-mart";
 import { DEFAULT_TAG_NAME, DEFAULT_TAG_STYLE_PROPS } from "../domain/defaultStyle";
@@ -7,6 +7,7 @@ import { chipThemeForNodeFill } from "../domain/chipTheme";
 import { applyTagCommit, findTagQuery, matchingTags } from "../domain/tagInput";
 import { effectiveNodeTags } from "../domain/tags";
 import { clampStyleExplanationAnchor, computeStyleExplanationAnchor, resolveNodeStyleExplanation } from "../domain/styleExplanation";
+import { commitWikiLink, findWikiLinkQuery, matchingNodeTitles, type WikiLinkQuery } from "../domain/wikiLinks";
 import type { MncNode } from "../domain/types";
 import { type MarkdownBodyEditorHandle, type MarkdownBodyKeyEvent } from "./MarkdownBodyEditor";
 import { NodeEditorSurface } from "./NodeEditorSurface";
@@ -34,6 +35,17 @@ const CORNER_RADIUS_OPTIONS = ["0", "4", "8", "12", "16", "24", "32"];
 const TAG_CHIP_DRAG_START_DISTANCE = 4;
 const TAG_SELECTION_SURFACE_EVENT = "mnc:tag-selection-surface";
 const INSPECTOR_TITLE_FONT_SIZE_PX = 28;
+const FOCUS_NODE_EVENT = "mnc:focus-node";
+
+function isUndoShortcut(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  const key = event.key.toLowerCase();
+  return key === "z" && !event.shiftKey && (event.metaKey || event.ctrlKey);
+}
+
+function isRedoShortcut(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  const key = event.key.toLowerCase();
+  return (key === "z" && event.shiftKey && (event.metaKey || event.ctrlKey)) || (key === "y" && event.ctrlKey && !event.metaKey);
+}
 
 export function InspectorPanel({
   activeTab,
@@ -52,11 +64,19 @@ export function InspectorPanel({
   const setDocumentTitle = useAppStore((state) => state.setDocumentTitle);
   const setDocumentBackground = useAppStore((state) => state.setDocumentBackground);
   const setDocumentViewSetting = useAppStore((state) => state.setDocumentViewSetting);
+  const selectSingle = useAppStore((state) => state.selectSingle);
   const addTagToNode = useAppStore((state) => state.addTagToNode);
+  const addTagToNodes = useAppStore((state) => state.addTagToNodes);
+  const removeTagFromNodes = useAppStore((state) => state.removeTagFromNodes);
   const removeTagFromNode = useAppStore((state) => state.removeTagFromNode);
   const moveTagsOnNode = useAppStore((state) => state.moveTagsOnNode);
+  const createNode = useAppStore((state) => state.createNode);
   const setNodeTitle = useAppStore((state) => state.setNodeTitle);
   const setNodeBody = useAppStore((state) => state.setNodeBody);
+  const beginHistoryTransaction = useAppStore((state) => state.beginHistoryTransaction);
+  const endHistoryTransaction = useAppStore((state) => state.endHistoryTransaction);
+  const undo = useAppStore((state) => state.undo);
+  const redo = useAppStore((state) => state.redo);
   const addTagStyle = useAppStore((state) => state.addTagStyle);
   const removeTagStyle = useAppStore((state) => state.removeTagStyle);
   const renameTagStyle = useAppStore((state) => state.renameTagStyle);
@@ -90,6 +110,10 @@ export function InspectorPanel({
   const emojiPickerPopoverRef = useRef<HTMLDivElement | null>(null);
   const emojiPickerMountRef = useRef<HTMLDivElement | null>(null);
   const tagsSectionRef = useRef<HTMLElement | null>(null);
+  const inspectorTitleHistoryNodeRef = useRef<string | null>(null);
+  const inspectorBodyHistoryNodeRef = useRef<string | null>(null);
+  const wikiLinkPopoverRef = useRef<HTMLDivElement | null>(null);
+  const suppressNextWikiLinkQueryRef = useRef(false);
 
   const selectedNode = useMemo(
     () => doc.nodes.find((node) => selectedIds.length === 1 && node.id === selectedIds[0]) ?? null,
@@ -134,6 +158,9 @@ export function InspectorPanel({
   const [nodeTagQuery, setNodeTagQuery] = useState<{ field: "title" | "body"; start: number; end: number; query: string } | null>(null);
   const [nodeTagIndex, setNodeTagIndex] = useState(0);
   const [nodeTagAnchor, setNodeTagAnchor] = useState<CaretClientRect | null>(null);
+  const [wikiLinkQuery, setWikiLinkQuery] = useState<WikiLinkQuery | null>(null);
+  const [wikiLinkAnchor, setWikiLinkAnchor] = useState<CaretClientRect | null>(null);
+  const [wikiLinkIndex, setWikiLinkIndex] = useState(0);
   const [inspectorTitleEditing, setInspectorTitleEditing] = useState(false);
   const [inspectorTagInput, setInspectorTagInput] = useState("");
   const [inspectorTagInputFocused, setInspectorTagInputFocused] = useState(false);
@@ -144,6 +171,25 @@ export function InspectorPanel({
   const [styleTagListMaxHeight, setStyleTagListMaxHeight] = useState(170);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [emojiPickerAnchor, setEmojiPickerAnchor] = useState<{ left: number; top: number; width: number } | null>(null);
+
+  const handleDocumentUndoCapture = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-native-undo='true']")) return;
+      if (isUndoShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        undo();
+        return;
+      }
+      if (isRedoShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        redo();
+      }
+    },
+    [redo, undo]
+  );
 
   function updateEmojiPickerAnchor(source?: DOMRect | null): void {
     const rect = source ?? emojiPickerButtonRef.current?.getBoundingClientRect();
@@ -219,14 +265,15 @@ export function InspectorPanel({
 
   useLayoutEffect(() => {
     if (!emojiPickerOpen) return;
-    updateEmojiPickerAnchor();
-    const raf = window.requestAnimationFrame(() => updateEmojiPickerAnchor());
-    window.addEventListener("resize", updateEmojiPickerAnchor);
-    window.addEventListener("scroll", updateEmojiPickerAnchor, true);
+    const updateAnchor = (): void => updateEmojiPickerAnchor();
+    updateAnchor();
+    const raf = window.requestAnimationFrame(updateAnchor);
+    window.addEventListener("resize", updateAnchor);
+    window.addEventListener("scroll", updateAnchor, true);
     return () => {
       window.cancelAnimationFrame(raf);
-      window.removeEventListener("resize", updateEmojiPickerAnchor);
-      window.removeEventListener("scroll", updateEmojiPickerAnchor, true);
+      window.removeEventListener("resize", updateAnchor);
+      window.removeEventListener("scroll", updateAnchor, true);
     };
   }, [emojiPickerOpen]);
 
@@ -315,6 +362,14 @@ export function InspectorPanel({
     setInspectorTagInput("");
     setInspectorTagInputFocused(false);
     setInspectorTagInputIndex(0);
+    if (inspectorTitleHistoryNodeRef.current != null) {
+      inspectorTitleHistoryNodeRef.current = null;
+      endHistoryTransaction();
+    }
+    if (inspectorBodyHistoryNodeRef.current != null) {
+      inspectorBodyHistoryNodeRef.current = null;
+      endHistoryTransaction();
+    }
   }, [selectedNode?.id]);
 
   useEffect(() => {
@@ -464,6 +519,25 @@ export function InspectorPanel({
   const styleTagPreviews = Boolean(documentState?.styleTagPreviews);
   const showMultipleEmoji = Boolean(documentState?.showMultipleEmoji);
   const isDefaultTag = selectedTag === DEFAULT_TAG_NAME;
+  const canApplySelectedTagToNodes = !isReadOnly && !isDefaultTag && selectedIds.length > 0;
+  const canRemoveSelectedTagFromNodes = !isReadOnly && !isDefaultTag && selectedIds.length > 0;
+  const selectedTagUsageCount = useMemo(
+    () => doc.nodes.filter((node) => (node.tags ?? []).includes(selectedTag)).length,
+    [doc.nodes, selectedTag]
+  );
+
+  const confirmRemoveTagStyle = useCallback(() => {
+    if (isReadOnly || selectedTag === DEFAULT_TAG_NAME) return;
+    if (selectedTagUsageCount > 0) {
+      const confirmed = window.confirm(
+        `Delete ${selectedTag}?\n\nThis will remove the tag from ${selectedTagUsageCount} node${
+          selectedTagUsageCount === 1 ? "" : "s"
+        } and delete its style permanently.`
+      );
+      if (!confirmed) return;
+    }
+    removeTagStyle(selectedTag);
+  }, [isReadOnly, removeTagStyle, selectedTag, selectedTagUsageCount]);
   const [styleExplanationOpen, setStyleExplanationOpen] = useState(false);
   const [styleExplanationAnchor, setStyleExplanationAnchor] = useState<{ left: number; top: number } | null>(null);
   const styleExplanationRef = useRef<HTMLDivElement | null>(null);
@@ -503,6 +577,14 @@ export function InspectorPanel({
     if (normalized === DEFAULT_TAG_NAME || nodeAssignableTagOptions.includes(normalized)) return null;
     return normalized;
   }, [nodeAssignableTagOptions, nodeTagQuery?.query]);
+  const wikiLinkNodes = useMemo(
+    () => doc.nodes.filter((node) => node.id !== selectedNode?.id).map((node) => ({ id: node.id, title: node.title })),
+    [doc.nodes, selectedNode?.id]
+  );
+  const wikiLinkOptions = useMemo(
+    () => (wikiLinkQuery ? matchingNodeTitles(wikiLinkNodes, wikiLinkQuery.query) : []),
+    [wikiLinkNodes, wikiLinkQuery]
+  );
   const nodeTagOptions = useMemo(() => {
     const options = [];
     if (nodeTagCreateTag) options.push(nodeTagCreateTag);
@@ -671,7 +753,81 @@ export function InspectorPanel({
     return next;
   };
 
+  const createLinkedNodeFromSelected = useCallback(
+    (title: string): string | null => {
+      if (!selectedNode) return null;
+      const trimmed = title.trim();
+      if (!trimmed) return null;
+      const createdId = createNode(selectedNode.x + selectedNode.width + 80, selectedNode.y + 36);
+      if (!createdId) return null;
+      setNodeTitle(createdId, trimmed);
+      selectSingle(selectedNode.id);
+      return createdId;
+    },
+    [createNode, selectSingle, selectedNode, setNodeTitle]
+  );
+
+  const commitWikiLinkFromBody = useCallback(
+    (currentText: string, optionIndex?: number): string => {
+      if (!wikiLinkQuery) return currentText;
+      const selected = wikiLinkOptions[optionIndex ?? wikiLinkIndex];
+      const title = selected?.title ?? wikiLinkQuery.query.trim();
+      if (!title) return currentText;
+      if (!selected) {
+        createLinkedNodeFromSelected(title);
+      }
+      const next = commitWikiLink(currentText, wikiLinkQuery, title);
+      suppressNextWikiLinkQueryRef.current = true;
+      setWikiLinkQuery(null);
+      setWikiLinkAnchor(null);
+      setWikiLinkIndex(0);
+      return next.text;
+    },
+    [createLinkedNodeFromSelected, wikiLinkIndex, wikiLinkOptions, wikiLinkQuery]
+  );
+
+  useEffect(() => {
+    if (!wikiLinkQuery) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (target && wikiLinkPopoverRef.current?.contains(target)) return;
+      setWikiLinkQuery(null);
+      setWikiLinkAnchor(null);
+      setWikiLinkIndex(0);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [wikiLinkQuery]);
+
   const onNodeTextKeyDown = (field: "title" | "body", event: MarkdownBodyKeyEvent, currentText: string): void => {
+    if (field === "body" && wikiLinkQuery) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        if (wikiLinkOptions.length > 0) {
+          setWikiLinkIndex((value) => (value + 1) % wikiLinkOptions.length);
+        }
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        if (wikiLinkOptions.length > 0) {
+          setWikiLinkIndex((value) => (value - 1 + wikiLinkOptions.length) % wikiLinkOptions.length);
+        }
+        return;
+      }
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+        event.preventDefault();
+        setNodeBody(selectedNode!.id, commitWikiLinkFromBody(currentText));
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setWikiLinkQuery(null);
+        setWikiLinkAnchor(null);
+        setWikiLinkIndex(0);
+        return;
+      }
+    }
     if (!nodeTagQuery || nodeTagQuery.field !== field) return;
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -685,7 +841,7 @@ export function InspectorPanel({
       setNodeTagIndex((value) => (value - 1 + nodeTagOptions.length) % nodeTagOptions.length);
         return;
       }
-    if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+    if (event.key === "Enter" || event.key === "Tab" || /[.,;:!?]/.test(event.key)) {
       event.preventDefault();
       const next = commitNodeTagFromField(field, currentText, event.key);
       if (field === "title") setNodeTitle(selectedNode!.id, next);
@@ -856,11 +1012,21 @@ export function InspectorPanel({
             />
             Show Line Breaks in Text Preview
           </label>
+          <label className="inspector-checkbox">
+            <input
+              type="checkbox"
+              data-testid="doc-always-show-body-links"
+              checked={Boolean(documentState?.alwaysShowBodyLinks)}
+              onChange={(event) => setDocumentViewSetting("alwaysShowBodyLinks", event.target.checked)}
+              disabled={isReadOnly}
+            />
+            Always Show Body Links
+          </label>
         </section>
       ) : null}
 
       {activeTab === "node" ? (
-        <section className="inspector-section" data-testid="inspector-node">
+        <section className="inspector-section" data-testid="inspector-node" onKeyDownCapture={handleDocumentUndoCapture}>
           {selectedNode ? (
             <>
               <NodeEditorSurface
@@ -876,6 +1042,10 @@ export function InspectorPanel({
                   const query = findTagQuery(value, caret);
                   setNodeTagQuery(query ? { field: "title", ...query } : null);
                   setNodeTagAnchor(query ? textareaCaretClientRect(element, caret) : null);
+                  if (inspectorTitleHistoryNodeRef.current !== selectedNode.id) {
+                    beginHistoryTransaction();
+                    inspectorTitleHistoryNodeRef.current = selectedNode.id;
+                  }
                   setNodeTitle(selectedNode.id, value);
                 }}
                 onTitleKeyDown={(event) => {
@@ -910,6 +1080,10 @@ export function InspectorPanel({
                   const trimmed = nextTitle.trim();
                   setNodeTitle(selectedNode.id, trimmed);
                   setInspectorTitleEditing(false);
+                  if (inspectorTitleHistoryNodeRef.current === selectedNode.id) {
+                    inspectorTitleHistoryNodeRef.current = null;
+                    endHistoryTransaction();
+                  }
                 }}
                 titleStyle={{
                   textAlign: normalizeTextAlign(selectedNodeStyleEffective.titleJustification),
@@ -924,23 +1098,48 @@ export function InspectorPanel({
                   lineHeight: 1.24
                 }}
                 body={selectedNode.body}
+                wikiLinkNodes={doc.nodes.map((node) => ({ id: node.id, title: node.title }))}
+                onNavigateWikiLink={(targetId) => {
+                  window.dispatchEvent(new CustomEvent(FOCUS_NODE_EVENT, { detail: { nodeId: targetId } }));
+                }}
                 bodyEditorRef={bodyEditorRef}
                 bodyTestId="inspector-body"
                 bodyClassName="node-body-popover-editor body-area"
                 onBodyChange={(value, caret) => {
                   const query = findTagQuery(value, caret);
+                  const suppressWikiQuery = suppressNextWikiLinkQueryRef.current;
+                  if (suppressWikiQuery) {
+                    suppressNextWikiLinkQueryRef.current = false;
+                  }
+                  const wikiQuery = suppressWikiQuery ? null : findWikiLinkQuery(value, caret);
+                  const anchor = bodyEditorRef.current?.getCursorClientRect(caret) ?? null;
                   setNodeTagQuery(query ? { field: "body", ...query } : null);
-                  setNodeTagAnchor(query ? bodyEditorRef.current?.getCursorClientRect(caret) ?? null : null);
+                  setNodeTagAnchor(query ? anchor : null);
+                  setWikiLinkQuery(wikiQuery);
+                  setWikiLinkAnchor(wikiQuery ? anchor : null);
+                  if (wikiQuery) setWikiLinkIndex(0);
+                  if (inspectorBodyHistoryNodeRef.current !== selectedNode.id) {
+                    beginHistoryTransaction();
+                    inspectorBodyHistoryNodeRef.current = selectedNode.id;
+                  }
                   setNodeBody(selectedNode.id, value);
                 }}
                 onBodyKeyDown={(event, currentText) => onNodeTextKeyDown("body", event, currentText)}
                 onBodyBlur={(currentText) => {
                   let nextBody = currentText;
+                  if (wikiLinkQuery) {
+                    nextBody = commitWikiLinkFromBody(nextBody);
+                  }
                   if (nodeTagQuery?.field === "body") {
-                    nextBody = commitNodeTagFromField("body", currentText);
+                    nextBody = commitNodeTagFromField("body", nextBody);
                   }
                   setNodeTagAnchor(null);
+                  setWikiLinkAnchor(null);
                   setNodeBody(selectedNode.id, nextBody.trim());
+                  if (inspectorBodyHistoryNodeRef.current === selectedNode.id) {
+                    inspectorBodyHistoryNodeRef.current = null;
+                    endHistoryTransaction();
+                  }
                 }}
                 disabled={isReadOnly}
                 bodyStyle={{
@@ -951,7 +1150,42 @@ export function InspectorPanel({
                     "inherit"
                 }}
                 overlay={
-                  nodeTagQuery ? (
+                  wikiLinkQuery ? (
+                    <div
+                      ref={wikiLinkPopoverRef}
+                      className="tag-suggest-popover tag-suggest-inline"
+                      data-testid="wiki-link-suggestions-inspector"
+                      onWheelCapture={(event) => {
+                        event.stopPropagation();
+                      }}
+                      style={
+                        wikiLinkAnchor
+                          ? {
+                              left: wikiLinkAnchor.left,
+                              top: wikiLinkAnchor.top + wikiLinkAnchor.height + 4
+                            }
+                          : undefined
+                      }
+                    >
+                      {(wikiLinkOptions.length > 0 ? wikiLinkOptions : [{ id: "__create__", title: wikiLinkQuery.query.trim() }]).map((node, index) => {
+                        const isCreate = node.id === "__create__";
+                        return (
+                          <button
+                            type="button"
+                            key={`${node.id}-${node.title}`}
+                            className={`${index === wikiLinkIndex ? "active" : ""}${isCreate ? " create-option" : ""}`}
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                              const next = commitWikiLinkFromBody(selectedNode.body, index);
+                              setNodeBody(selectedNode.id, next);
+                            }}
+                          >
+                            {isCreate ? `Create node "${node.title}"` : node.title}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : nodeTagQuery ? (
                     <div
                       className="tag-suggest-popover tag-suggest-inline"
                       data-testid="tag-suggestions-inspector"
@@ -1161,7 +1395,7 @@ export function InspectorPanel({
                             }
                             return;
                           }
-                          if (event.key === "Enter" || event.key === "Tab" || event.key === " ") {
+                          if (event.key === "Enter" || event.key === "Tab") {
                             event.preventDefault();
                             commitInspectorInputTag();
                           }
@@ -1220,6 +1454,7 @@ export function InspectorPanel({
         <section
           className="inspector-section"
           data-testid="inspector-tags"
+          onKeyDownCapture={handleDocumentUndoCapture}
           ref={(node) => {
             tagsSectionRef.current = node;
           }}
@@ -1362,15 +1597,54 @@ export function InspectorPanel({
                 disabled={isReadOnly || selectedTag === DEFAULT_TAG_NAME}
               />
             </div>
+          </div>
+          <div className="tag-membership-row">
+            <button
+              type="button"
+              data-testid="style-apply-tag"
+              onClick={() => addTagToNodes(selectedIds, selectedTag)}
+              disabled={!canApplySelectedTagToNodes}
+              title={
+                isDefaultTag
+                  ? "Default cannot be applied to nodes."
+                  : selectedIds.length === 0
+                    ? "Select one or more nodes to apply this tag."
+                    : `Apply ${selectedTag} to ${selectedIds.length} selected node${selectedIds.length === 1 ? "" : "s"}.`
+              }
+            >
+              {selectedIds.length > 0 ? `Apply to ${selectedIds.length} Selected` : "Apply to Selected"}
+            </button>
+            <button
+              type="button"
+              data-testid="style-remove-tag-from-selected"
+              onClick={() => removeTagFromNodes(selectedIds, selectedTag)}
+              disabled={!canRemoveSelectedTagFromNodes}
+              title={
+                isDefaultTag
+                  ? "Default cannot be removed from nodes."
+                  : selectedIds.length === 0
+                    ? "Select one or more nodes to remove this tag."
+                    : `Remove ${selectedTag} from ${selectedIds.length} selected node${selectedIds.length === 1 ? "" : "s"}.`
+              }
+            >
+              {selectedIds.length > 0 ? `Remove from ${selectedIds.length} Selected` : "Remove from Selected"}
+            </button>
+          </div>
+          <div className="tag-danger-row">
             <button
               type="button"
               data-testid="style-remove-tag"
-              aria-label="Remove tag"
-              onClick={() => removeTagStyle(selectedTag)}
+              className="danger-button"
+              onClick={confirmRemoveTagStyle}
               disabled={isReadOnly || selectedTag === DEFAULT_TAG_NAME}
             >
-              -
+              Delete Tag…
             </button>
+            <span className="tag-danger-copy">
+              {selectedTagUsageCount > 0
+                ? `Removes ${selectedTag} from ${selectedTagUsageCount} node${selectedTagUsageCount === 1 ? "" : "s"} and deletes it.`
+                : "Deletes this tag definition from the document."}
+            </span>
           </div>
 
           <label htmlFor="tag-bg">Color</label>

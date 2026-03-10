@@ -29,22 +29,54 @@ describe("mnc parser", () => {
 
   it("roundtrips document view settings directives", () => {
     const input =
-      "= canvas: Demo v0.3\n- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true\n\n== A01: Start\n";
+      "= canvas: Demo v0.3\n- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true alwaysShowBodyLinks=true\n\n== A01: Start\n";
     const doc = parseMnc(input);
     expect(doc.documentState?.hideTagPreview).toBe(true);
     expect(doc.documentState?.hideTextPreview).toBe(true);
     expect(doc.documentState?.hideResizeCorner).toBe(false);
     expect(doc.documentState?.showMultipleEmoji).toBe(true);
     expect(doc.documentState?.showLineBreaksInTextPreview).toBe(true);
+    expect(doc.documentState?.alwaysShowBodyLinks).toBe(true);
 
     const canonical = canonicalizeMnc(doc);
     expect(canonical).toContain(
-      "- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true"
+      "- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true alwaysShowBodyLinks=true"
     );
     const reparsed = parseMnc(canonical);
     expect(reparsed.documentState?.hideTagPreview).toBe(true);
     expect(reparsed.documentState?.hideTextPreview).toBe(true);
     expect(reparsed.documentState?.showMultipleEmoji).toBe(true);
     expect(reparsed.documentState?.showLineBreaksInTextPreview).toBe(true);
+    expect(reparsed.documentState?.alwaysShowBodyLinks).toBe(true);
+  });
+
+  it("derives directed edges from resolved wiki links", () => {
+    const input = "= canvas: Demo v0.3\n\n== A01: Source\nBranch to [[Target Node]]\n\n== B01: Target Node\nDone\n";
+    const doc = parseMnc(input);
+
+    expect(doc.edges).toContainEqual({
+      source: "A01",
+      target: "B01",
+      directed: true
+    });
+  });
+
+  it("derives directed edges from resolved wiki links with display text", () => {
+    const input = "= canvas: Demo v0.3\n\n== A01: Source\nBranch to [[Target Node|the grove path]]\n\n== B01: Target Node\nDone\n";
+    const doc = parseMnc(input);
+
+    expect(doc.edges).toContainEqual({
+      source: "A01",
+      target: "B01",
+      directed: true
+    });
+  });
+
+  it("drops legacy node-level magnet during canonicalization", () => {
+    const input = "= canvas: Demo v0.3\n\n== A01: Legacy (pos=10,20 size=200x120 magnet tags=#alpha)\nBody\n";
+    const canonical = canonicalizeMnc(parseMnc(input));
+
+    expect(canonical).toContain("== A01: Legacy (pos=10,20 size=200x120 tags=#alpha)");
+    expect(canonical).not.toContain(" magnet");
   });
 });

@@ -1,6 +1,6 @@
 import type { MncDocument, MncEdge, MncLegacyRule, MncNode, MncStyle } from "./types";
-
-const INLINE_LINK = /\[[^\]]*\]\(mnc:([A-Za-z][A-Za-z0-9_-]{1,31})(?:\s+"([^"]+)")?\)/g;
+import { extractBodyLinkReferences } from "./bodyLinks";
+import { buildTitleToNodeIds } from "./wikiLinks";
 
 export function parseMnc(text: string): MncDocument {
   const normalized = text.replace(/\r\n?/g, "\n");
@@ -25,7 +25,8 @@ export function parseMnc(text: string): MncDocument {
     hideTextPreview: false,
     hideResizeCorner: false,
     showMultipleEmoji: false,
-    showLineBreaksInTextPreview: false
+    showLineBreaksInTextPreview: false,
+    alwaysShowBodyLinks: false
   };
 
   let i = lines.indexOf(headerLine) + 1;
@@ -72,6 +73,7 @@ export function parseMnc(text: string): MncDocument {
         "showLineBreaksInTextPreview",
         documentState.showLineBreaksInTextPreview
       );
+      documentState.alwaysShowBodyLinks = parseBooleanLike(props, "alwaysShowBodyLinks", documentState.alwaysShowBodyLinks);
       i += 1;
       continue;
     }
@@ -118,20 +120,21 @@ export function parseMnc(text: string): MncDocument {
       y: Number.parseInt(pos[1] ?? "80", 10),
       width: Number.parseInt(size[0] ?? "220", 10),
       height: Number.parseInt(size[1] ?? "120", 10),
-      magnet: props.has("magnet"),
       tags: (props.get("tags") ?? "")
         .split(",")
         .map((tag) => tag.trim())
         .filter(Boolean)
     });
 
-    INLINE_LINK.lastIndex = 0;
-    for (const match of body.matchAll(INLINE_LINK)) {
+  }
+
+  const titleToIds = buildTitleToNodeIds(nodes);
+  for (const node of nodes) {
+    for (const ref of extractBodyLinkReferences(node.body, titleToIds)) {
       edges.push({
-        source: id,
-        target: match[1],
-        directed: true,
-        type: match[2]
+        source: node.id,
+        target: ref.target,
+        directed: true
       });
     }
   }
@@ -158,6 +161,7 @@ export function canonicalizeMnc(doc: MncDocument): string {
   if (docSettings?.hideResizeCorner) docTokens.push("hideResizeCorner=true");
   if (docSettings?.showMultipleEmoji) docTokens.push("showMultipleEmoji=true");
   if (docSettings?.showLineBreaksInTextPreview) docTokens.push("showLineBreaksInTextPreview=true");
+  if (docSettings?.alwaysShowBodyLinks) docTokens.push("alwaysShowBodyLinks=true");
   if (docTokens.length > 0) {
     lines.push(`- doc: ${docTokens.join(" ")}`);
     lines.push("");
@@ -173,8 +177,6 @@ export function canonicalizeMnc(doc: MncDocument): string {
   }
 
   const sortedNodes = [...doc.nodes].sort((a, b) => a.id.localeCompare(b.id));
-  const titleToId = new Map(sortedNodes.map((node) => [node.title, node.id]));
-
   for (const node of sortedNodes) {
     const props: string[] = [
       `pos=${Math.round(node.x)},${Math.round(node.y)}`,
@@ -183,13 +185,10 @@ export function canonicalizeMnc(doc: MncDocument): string {
     if (node.tags && node.tags.length > 0) {
       props.push(`tags=${node.tags.join(",")}`);
     }
-    if (node.magnet) {
-      props.push("magnet");
-    }
 
     lines.push(`== ${node.id}: ${node.title} (${props.join(" ")})`);
     if (node.body.length > 0) {
-      lines.push(rewriteAliasLinks(node.body.replace(/\r\n?/g, "\n"), titleToId));
+      lines.push(node.body.replace(/\r\n?/g, "\n"));
     }
     lines.push("");
   }
@@ -214,20 +213,6 @@ function compareEdge(a: MncEdge, b: MncEdge): number {
   if (a.source !== b.source) return a.source.localeCompare(b.source);
   if (a.target !== b.target) return a.target.localeCompare(b.target);
   return 0;
-}
-
-function rewriteAliasLinks(body: string, titleToId: Map<string, string>): string {
-  const linkRe = /\[([^\]]*)\]\(([^)]*)\)/g;
-  return body.replace(linkRe, (_full, text: string, targetExpr: string) => {
-    const trimmed = targetExpr.trim();
-    const match = trimmed.match(/^mnc:"((?:\\.|[^"])*)"(\s+"(?:\\.|[^"])*")?$/);
-    if (!match) return `[${text}](${targetExpr})`;
-    const aliasTitle = match[1].replace(/\\"/g, '"');
-    const id = titleToId.get(aliasTitle);
-    if (!id) return `[${text}](${targetExpr})`;
-    const tail = match[2] ?? "";
-    return `[${text}](mnc:${id}${tail})`;
-  });
 }
 
 function migrateStyles(styles: MncStyle[], rules: MncLegacyRule[]): Map<string, Record<string, string>> {

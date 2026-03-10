@@ -1,15 +1,13 @@
 # tests/fixtures/27_alias_to_id_canonicalization.mncanvas
-# Purpose: Canonical save rewrites alias links to ID links.
+# Purpose: Canonical save preserves wiki links with display text.
 # Expected: PASS
 # Expected after canonical save:
-# - Node A01 body link target is rewritten from mnc:"Target Node" to mnc:T01.
-# - Link text and optional markdown title remain unchanged.
-# - Canonical output contains no mnc:"..." alias targets.
+# - Node A01 body still contains [[Target Node|jump]].
 
 = canvas: Alias to ID Canonicalization v0.3
 
 == A01: Source
-Alias link [jump](mnc:"Target Node" "Choice").
+Alias link [[Target Node|jump]].
 
 == T01: Target Node
 Canonical identity target.

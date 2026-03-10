@@ -18,7 +18,6 @@ export interface MncNode {
   y: number;
   width: number;
   height: number;
-  magnet?: boolean;
   tags?: string[];
 }
 
@@ -36,6 +35,7 @@ export interface MncDocumentState {
   styleTagPreviews?: boolean;
   showMultipleEmoji?: boolean;
   showLineBreaksInTextPreview?: boolean;
+  alwaysShowBodyLinks?: boolean;
 }
 
 export interface MncDocument {

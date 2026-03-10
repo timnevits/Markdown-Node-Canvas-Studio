@@ -17,6 +17,8 @@ interface NodeEditorSurfaceProps {
   titleStyle?: CSSProperties;
   titleDisplayStyle?: CSSProperties;
   body: string;
+  wikiLinkNodes?: Array<{ id: string; title: string }>;
+  onNavigateWikiLink?: (targetId: string, label: string) => void;
   onBodyChange: (value: string, caret: number) => void;
   onBodyKeyDown?: (event: MarkdownBodyKeyEvent, value: string, cursor: number) => void;
   onBodyBlur?: (value: string, cursor: number) => void;
@@ -44,6 +46,8 @@ export function NodeEditorSurface({
   titleStyle,
   titleDisplayStyle,
   body,
+  wikiLinkNodes,
+  onNavigateWikiLink,
   onBodyChange,
   onBodyKeyDown,
   onBodyBlur,
@@ -211,6 +215,7 @@ export function NodeEditorSurface({
         titleEditing ? (
           <textarea
             ref={titleRef}
+            data-native-undo="true"
             data-testid={titleTestId}
             className={titleClassName ?? "node-editor-surface-title"}
             autoComplete="off"
@@ -250,6 +255,8 @@ export function NodeEditorSurface({
         className={bodyClassName ?? "node-editor-surface-body"}
         testId={bodyTestId}
         value={body}
+        wikiLinkNodes={wikiLinkNodes}
+        onNavigateWikiLink={onNavigateWikiLink}
         onChange={onBodyChange}
         onKeyDown={onBodyKeyDown}
         onBlur={onBodyBlur}

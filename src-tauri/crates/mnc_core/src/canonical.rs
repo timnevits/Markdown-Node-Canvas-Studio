@@ -1,8 +1,7 @@
 use crate::ast::{Document, EdgeOverride, Node};
-use regex::Regex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-const NODE_PROP_ORDER: &[&str] = &["pos", "size", "tags", "magnet", "layer", "seq"];
+const NODE_PROP_ORDER: &[&str] = &["pos", "size", "tags", "layer", "seq"];
 const LINK_PROP_ORDER: &[&str] = &[
     "id", "type", "route", "line", "width", "color", "arrow", "label", "style",
 ];
@@ -31,6 +30,9 @@ pub fn canonicalize(doc: &Document) -> String {
     if doc.settings.show_line_breaks_in_text_preview {
         setting_tokens.push("showLineBreaksInTextPreview=true");
     }
+    if doc.settings.always_show_body_links {
+        setting_tokens.push("alwaysShowBodyLinks=true");
+    }
     if !setting_tokens.is_empty() {
         sections.push(format!("- doc: {}", setting_tokens.join(" ")));
     }
@@ -44,16 +46,9 @@ pub fn canonicalize(doc: &Document) -> String {
         sections.push(block.join("\n"));
     }
 
-    let title_to_id = doc
-        .nodes
-        .iter()
-        .map(|node| (node.title.clone(), node.id.clone()))
-        .collect::<HashMap<String, String>>();
-
     let mut nodes = doc.nodes.clone();
     nodes.sort_by(|a, b| a.id.cmp(&b.id));
-    for mut node in nodes {
-        rewrite_alias_links_in_body(&mut node, &title_to_id);
+    for node in nodes {
         sections.push(render_node(&node));
     }
 
@@ -127,7 +122,7 @@ fn render_node(node: &Node) -> String {
     let filtered_props = node
         .props
         .iter()
-        .filter(|(key, _)| key != "style")
+        .filter(|(key, _)| key != "style" && key != "magnet")
         .cloned()
         .collect::<Vec<(String, Option<String>)>>();
 
@@ -195,93 +190,4 @@ fn render_prop(key: &str, value: Option<String>) -> String {
     } else {
         key.to_string()
     }
-}
-
-fn rewrite_alias_links_in_body(node: &mut Node, title_to_id: &HashMap<String, String>) {
-    let mut in_fence: Option<&str> = None;
-    let mut out_lines = Vec::new();
-    for line in node.body.lines() {
-        let trimmed = line.trim_start();
-        if let Some(fence) = in_fence {
-            out_lines.push(line.to_string());
-            if trimmed.starts_with(fence) {
-                in_fence = None;
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") {
-            in_fence = Some("```");
-            out_lines.push(line.to_string());
-            continue;
-        }
-        if trimmed.starts_with("~~~") {
-            in_fence = Some("~~~");
-            out_lines.push(line.to_string());
-            continue;
-        }
-
-        out_lines.push(rewrite_alias_links_in_line(line, title_to_id));
-    }
-    node.body = out_lines.join("\n");
-}
-
-fn rewrite_alias_links_in_line(line: &str, title_to_id: &HashMap<String, String>) -> String {
-    let link_re = Regex::new(r#"\[([^\]]*)\]\(([^)]*)\)"#).expect("valid regex");
-    let mut out = String::new();
-    let mut last = 0usize;
-    for captures in link_re.captures_iter(line) {
-        let Some(full) = captures.get(0) else {
-            continue;
-        };
-        out.push_str(&line[last..full.start()]);
-        let label = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-        let target_expr = captures.get(2).map(|m| m.as_str()).unwrap_or_default();
-
-        if let Some(rewritten) = rewrite_link_target_expr(target_expr, title_to_id) {
-            out.push_str(&format!("[{}]({})", label, rewritten));
-        } else {
-            out.push_str(full.as_str());
-        }
-        last = full.end();
-    }
-    out.push_str(&line[last..]);
-    out
-}
-
-fn rewrite_link_target_expr(expr: &str, title_to_id: &HashMap<String, String>) -> Option<String> {
-    let trimmed = expr.trim();
-    if !trimmed.starts_with("mnc:\"") {
-        return None;
-    }
-
-    let rest = trimmed.strip_prefix("mnc:\"")?;
-    let mut title = String::new();
-    let mut escaped = false;
-    let mut consumed = 0usize;
-    for ch in rest.chars() {
-        consumed += ch.len_utf8();
-        if escaped {
-            title.push(ch);
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '"' {
-            break;
-        }
-        title.push(ch);
-    }
-    if consumed == 0 || !rest[..consumed].ends_with('"') {
-        return None;
-    }
-
-    let id = title_to_id.get(&title)?;
-    let tail = rest[consumed..].trim();
-    if tail.is_empty() {
-        return Some(format!("mnc:{}", id));
-    }
-    Some(format!("mnc:{} {}", id, tail))
 }

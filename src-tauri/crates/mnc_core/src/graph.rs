@@ -5,14 +5,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GraphError {
-    #[error("invalid inline link in node {0}")]
-    InvalidInlineLink(String),
-    #[error("E_ALIAS_MALFORMED")]
-    AliasMalformed,
-    #[error("E_ALIAS_AMBIGUOUS")]
-    AliasAmbiguous,
-    #[error("E_ALIAS_UNRESOLVED")]
-    AliasUnresolved,
     #[error("legacy rule references undefined style: {0}")]
     UndefinedLegacyStyle(String),
 }
@@ -43,17 +35,14 @@ pub fn derive_graph(doc: &Document) -> Result<Graph, GraphError> {
     let mut nodes_for_scan = doc.nodes.clone();
     nodes_for_scan.sort_by(|a, b| a.id.cmp(&b.id));
     for node in &nodes_for_scan {
-        for (target, edge_type) in extract_inline_links(&node.body, &title_to_ids)? {
+        for target in extract_inline_links(&node.body, &title_to_ids) {
             let key = EdgeKey {
                 source: node.id.clone(),
                 target,
                 directed: true,
                 id: None,
             };
-            let entry = edges.entry(key).or_default();
-            if let Some(value) = edge_type {
-                entry.insert("type".to_string(), value);
-            }
+            edges.entry(key).or_default();
         }
     }
 
@@ -114,18 +103,9 @@ fn dedup_edges(edges: Vec<Edge>) -> Vec<Edge> {
     output
 }
 
-#[derive(Debug)]
-enum LinkTarget {
-    Id(String),
-    Alias(String),
-}
-
-fn extract_inline_links(
-    body: &str,
-    title_to_ids: &BTreeMap<String, Vec<String>>,
-) -> Result<Vec<(String, Option<String>)>, GraphError> {
+fn extract_inline_links(body: &str, title_to_ids: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     let mut edges = Vec::new();
-    let link_re = Regex::new(r#"\[[^\]]*\]\(([^)]*)\)"#).expect("valid regex");
+    let wiki_re = Regex::new(r#"\[\[([^\]\n]+)\]\]"#).expect("valid wiki regex");
 
     let mut in_fence: Option<&str> = None;
 
@@ -148,124 +128,37 @@ fn extract_inline_links(
             continue;
         }
 
-        for cap in link_re.captures_iter(line) {
-            let raw_target = cap
-                .get(1)
-                .map(|value| value.as_str())
-                .ok_or_else(|| GraphError::InvalidInlineLink(line.to_string()))?;
-            if !raw_target.starts_with("mnc:") {
+        for cap in wiki_re.captures_iter(line) {
+            let Some(inner) = cap.get(1).map(|value| value.as_str()) else {
                 continue;
-            }
-
-            let (target, edge_type) = parse_mnc_target(raw_target)?;
-            let resolved = match target {
-                LinkTarget::Id(id) => id,
-                LinkTarget::Alias(title) => {
-                    let ids = title_to_ids.get(&title).cloned().unwrap_or_default();
-                    if ids.is_empty() {
-                        return Err(GraphError::AliasUnresolved);
-                    }
-                    if ids.len() > 1 {
-                        return Err(GraphError::AliasAmbiguous);
-                    }
-                    ids[0].clone()
-                }
             };
-            edges.push((resolved, edge_type));
-        }
-
-        if line.contains("mnc:\"") && !line.contains(')') {
-            return Err(GraphError::AliasMalformed);
-        }
-    }
-
-    Ok(edges)
-}
-
-fn parse_mnc_target(raw: &str) -> Result<(LinkTarget, Option<String>), GraphError> {
-    let rest = raw
-        .strip_prefix("mnc:")
-        .ok_or_else(|| GraphError::InvalidInlineLink(raw.to_string()))?
-        .trim();
-
-    if let Some(alias_rest) = rest.strip_prefix('"') {
-        let (title, tail) = parse_quoted(alias_rest).ok_or(GraphError::AliasMalformed)?;
-        let tail = tail.trim();
-        if tail.is_empty() {
-            return Ok((LinkTarget::Alias(title), None));
-        }
-        if let Some(title_attr_rest) = tail.strip_prefix('"') {
-            let (edge_type, remaining) =
-                parse_quoted(title_attr_rest).ok_or(GraphError::AliasMalformed)?;
-            if !remaining.trim().is_empty() {
-                return Err(GraphError::AliasMalformed);
+            let Some(target_title) = parse_wiki_target_title(inner) else {
+                continue;
+            };
+            let ids = title_to_ids.get(&target_title).cloned().unwrap_or_default();
+            if ids.len() == 1 {
+                edges.push(ids[0].clone());
             }
-            return Ok((LinkTarget::Alias(title), Some(edge_type)));
         }
-        return Err(GraphError::AliasMalformed);
     }
 
-    let mut parts = rest.splitn(2, char::is_whitespace);
-    let id = parts.next().unwrap_or_default().trim();
-    if !is_valid_node_id(id) {
-        return Err(GraphError::InvalidInlineLink(raw.to_string()));
-    }
-
-    let tail = parts.next().unwrap_or_default().trim();
-    if tail.is_empty() {
-        return Ok((LinkTarget::Id(id.to_string()), None));
-    }
-    if let Some(title_attr_rest) = tail.strip_prefix('"') {
-        let (edge_type, remaining) = parse_quoted(title_attr_rest).ok_or(GraphError::InvalidInlineLink(raw.to_string()))?;
-        if !remaining.trim().is_empty() {
-            return Err(GraphError::InvalidInlineLink(raw.to_string()));
-        }
-        return Ok((LinkTarget::Id(id.to_string()), Some(edge_type)));
-    }
-    Err(GraphError::InvalidInlineLink(raw.to_string()))
+    edges
 }
 
-fn parse_quoted(mut text: &str) -> Option<(String, &str)> {
-    let mut out = String::new();
-    let mut escaped = false;
-    let mut bytes_consumed = 0usize;
-
-    for ch in text.chars() {
-        bytes_consumed += ch.len_utf8();
-        if escaped {
-            out.push(ch);
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '"' {
-            text = &text[bytes_consumed..];
-            return Some((out, text));
-        }
-        out.push(ch);
+fn parse_wiki_target_title(inner: &str) -> Option<String> {
+    let target = inner
+        .split_once('|')
+        .map(|(target, _)| target)
+        .unwrap_or(inner)
+        .trim();
+    if target.is_empty() {
+        return None;
     }
-    None
-}
-
-fn is_valid_node_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_alphabetic() {
-        return false;
-    }
-    if id.len() < 2 || id.len() > 32 {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    Some(target.to_string())
 }
 
 fn validate_legacy_rules(doc: &Document) -> Result<(), GraphError> {
-    let legacy_style_names = doc
+    let defined_styles = doc
         .styles
         .iter()
         .filter(|style| !style.name.starts_with('#'))
@@ -273,24 +166,34 @@ fn validate_legacy_rules(doc: &Document) -> Result<(), GraphError> {
         .collect::<BTreeSet<&str>>();
 
     for rule in &doc.rules {
-        if !legacy_style_names.contains(rule.style.as_str()) {
+        if !defined_styles.contains(rule.style.as_str()) {
             return Err(GraphError::UndefinedLegacyStyle(rule.style.clone()));
         }
     }
+
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::extract_inline_links;
-    use std::collections::BTreeMap;
+    use super::*;
 
     #[test]
-    fn ignores_links_in_code_fences() {
-        let body = "[A](mnc:A01 \"One\")\n```\n[B](mnc:B01 \"Two\")\n```\n[C](mnc:C01)";
-        let edges = extract_inline_links(body, &BTreeMap::new()).expect("extract inline links");
-        assert_eq!(edges.len(), 2);
-        assert_eq!(edges[0].0, "A01");
-        assert_eq!(edges[1].0, "C01");
+    fn wiki_links_with_display_text_resolve_to_targets() {
+        let body = "Go to [[Target Node|the grove path]] then [[Missing Node]]";
+        let mut title_to_ids = BTreeMap::new();
+        title_to_ids.insert("Target Node".to_string(), vec!["T01".to_string()]);
+
+        assert_eq!(extract_inline_links(body, &title_to_ids), vec!["T01".to_string()]);
+    }
+
+    #[test]
+    fn code_fences_are_ignored_for_wiki_links() {
+        let body = "Before [[Real Target]]\n```\n[[Fake Target]]\n```";
+        let mut title_to_ids = BTreeMap::new();
+        title_to_ids.insert("Real Target".to_string(), vec!["R01".to_string()]);
+        title_to_ids.insert("Fake Target".to_string(), vec!["F01".to_string()]);
+
+        assert_eq!(extract_inline_links(body, &title_to_ids), vec!["R01".to_string()]);
     }
 }

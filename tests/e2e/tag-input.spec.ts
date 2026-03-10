@@ -234,6 +234,48 @@ test("popover tag picker Enter commits the hovered highlighted option", async ({
   expect(tags).not.toContain("#fi");
 });
 
+test("tag picker input uses document undo for tag additions", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: store.doc.nodes.map((node) =>
+        node.id === "n0001"
+          ? {
+              ...node,
+              tags: []
+            }
+          : node
+      )
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc, selectedIds: ["n0001"] });
+  });
+
+  await openBodyPopover(page, "n0001");
+  const input = page.getByTestId("node-tag-popover-input-n0001");
+  await expect(input).toBeVisible();
+  await input.fill("undo-tag");
+  await input.press("Enter");
+  await expect(input).toBeFocused();
+
+  let tags = await page.evaluate(() => {
+    const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
+    return node?.tags ?? [];
+  });
+  expect(tags).toContain("#undo-tag");
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+KeyZ" : "Control+KeyZ");
+
+  tags = await page.evaluate(() => {
+    const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
+    return node?.tags ?? [];
+  });
+  expect(tags).not.toContain("#undo-tag");
+});
+
 test("clicking x on body popover tag chip always removes tag", async ({ page }) => {
   await page.goto("/");
 
@@ -269,7 +311,7 @@ test("clicking x on body popover tag chip always removes tag", async ({ page }) 
   expect(tags).toEqual([]);
 });
 
-test("torn-off body editor keeps heading markers, commits tags on space and enter, and honors textFont", async ({ page }) => {
+test("torn-off body editor keeps heading markers, commits tags on enter, and honors textFont", async ({ page }) => {
   await page.goto("/");
 
   await page.evaluate(() => {
@@ -311,9 +353,12 @@ test("torn-off body editor keeps heading markers, commits tags on space and ente
   await expect(tearoff).toBeVisible();
   const editor = page.getByTestId("node-body-tearoff-editor-n0001");
   await editor.click();
-  await editor.type("# Heading");
+  await editor.type("#");
+  await editor.press("Space");
+  await editor.type("Heading");
   await editor.press("Enter");
-  await editor.type("line #berry ");
+  await editor.type("line #berry");
+  await editor.press("Enter");
   await editor.type("and #citrus");
   await editor.press("Enter");
 

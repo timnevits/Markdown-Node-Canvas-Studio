@@ -7,16 +7,16 @@
 = canvas: Code Fence Variants v0.3
 
 == A01: Source
-Real edge: [Real](mnc:A04 "Control")
+Real edge: [[Real Target|Real]]
 
 ```python
 This is code (python fence). Should NOT produce edges:
-[Nope1](mnc:A02 "Control")
+[[Fake Target 1|Nope1]]
 ```
 
 ~~~
 This is code (tilde-style fence stand-in). Should NOT produce edges:
-[Nope2](mnc:A03 "Control")
+[[Fake Target 2|Nope2]]
 ~~~
 
 == A02: Fake Target 1

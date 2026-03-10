@@ -29,7 +29,7 @@ These should be literal text inside the body (they are indented, so not column 0
   - link: Not a top-level link
 	- rule: Not a top-level rule
 
-This IS an inline edge: [Go](mnc:A02 "Choice")
+This IS an inline edge: [[Target Node|Go]]
 
 == A02: Target Node
 Reached.

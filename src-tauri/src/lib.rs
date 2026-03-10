@@ -2,7 +2,7 @@ pub mod backend_io;
 
 use backend_io::{
     canonicalize_projection, ensure_mncanvas_extension, has_supported_mnc_extension, parse_and_canonicalize, read_mnc_file,
-    write_mnc_file, ProjectionDocument,
+    write_backup_copy, write_mnc_file, ProjectionDocument,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -50,10 +50,17 @@ struct BodyEditorBootstrapPayload {
     title_font: String,
     tags: Vec<String>,
     all_tags: Vec<String>,
+    all_nodes: Vec<BootstrapNodePayload>,
     styles: Vec<BootstrapStylePayload>,
     rules: Vec<BootstrapRulePayload>,
     style_tag_previews: bool,
     show_multiple_emoji: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct BootstrapNodePayload {
+    id: String,
+    title: String,
 }
 
 fn body_editor_bootstrap_store() -> &'static Mutex<HashMap<String, BodyEditorBootstrapPayload>> {
@@ -89,6 +96,7 @@ fn open_mnc_file() -> Result<Option<FileOpenResponse>, String> {
         return Err("Only .mncanvas files can be opened".to_string());
     }
 
+    write_backup_copy(&path)?;
     let content = read_mnc_file(&path)?;
     Ok(Some(FileOpenResponse {
         path: path.to_string_lossy().to_string(),
@@ -160,6 +168,7 @@ fn open_body_editor_window(
     title_font: String,
     tags: Vec<String>,
     all_tags: Vec<String>,
+    all_nodes: Vec<BootstrapNodePayload>,
     styles: Vec<BootstrapStylePayload>,
     rules: Vec<BootstrapRulePayload>,
     style_tag_previews: bool,
@@ -189,6 +198,7 @@ fn open_body_editor_window(
                 title_font,
                 tags,
                 all_tags,
+                all_nodes,
                 styles,
                 rules,
                 style_tag_previews,

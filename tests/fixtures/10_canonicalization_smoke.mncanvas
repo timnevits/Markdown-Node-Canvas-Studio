@@ -4,7 +4,8 @@
 # - Styles sorted by name
 # - Nodes sorted by NODEID
 # - Link lines sorted by (source, target, id)
-# - Node property order: pos, size, tags, style, magnet, layer, seq, others
+# - Node property order after canonical save: pos, size, tags, style, layer, seq, others
+# - Legacy node-level `magnet` is tolerated on read but removed on canonical save
 # - Link property order: id, type, route, line, width, color, arrow, label, style, others
 # - Bodies preserved
 
@@ -21,7 +22,7 @@ Body line 1
 Body line 2
 
 == A01: First Node (pos=10,10 size=100x60 tags=#a style=Alpha seq=1)
-Edge to [B02](mnc:B02 "Control")
+Edge to [[Second Node|B02]]
 
 - link: A01 -> B02 type=Control id=L2 width=2 route=orthogonal line=solid arrow=end label="call" color=#88aaff
 - link: A01 -> B02 id=L1 route=bezier line=dashed

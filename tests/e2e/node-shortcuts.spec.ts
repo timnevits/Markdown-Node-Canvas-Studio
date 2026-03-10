@@ -33,6 +33,155 @@ test("delete key removes selected nodes", async ({ page }) => {
   expect(exists).toBe(false);
 });
 
+test("undo and redo shortcuts restore document changes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByTestId("node-n0001").click();
+  await page.evaluate(() => {
+    window.__MNC_STORE__?.getState().updateNodePosition("n0001", 420, 310);
+  });
+  await page.waitForTimeout(320);
+
+  let position = await page.evaluate(() => {
+    const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
+    return node ? { x: node.x, y: node.y } : null;
+  });
+  expect(position).toEqual({ x: 420, y: 310 });
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+KeyZ" : "Control+KeyZ");
+  position = await page.evaluate(() => {
+    const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
+    return node ? { x: node.x, y: node.y } : null;
+  });
+  expect(position).toEqual({ x: 80, y: 80 });
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+KeyZ" : "Control+KeyY");
+  position = await page.evaluate(() => {
+    const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
+    return node ? { x: node.x, y: node.y } : null;
+  });
+  expect(position).toEqual({ x: 420, y: 310 });
+});
+
+test("focused text editors do not trigger global undo shortcuts", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    store.createNode(320, 220);
+    store.updateNodePosition("n0001", 420, 310);
+  });
+  await page.waitForTimeout(320);
+
+  await page.getByTestId("node-n0002").click();
+  await page.keyboard.press("Tab");
+  const editor = page.getByTestId("node-body-editor-n0002");
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await expect(editor).toBeFocused();
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+KeyZ" : "Control+KeyZ");
+
+  const position = await page.evaluate(() => {
+    const node = window.__MNC_STORE__?.getState().doc.nodes.find((entry) => entry.id === "n0001");
+    return node ? { x: node.x, y: node.y } : null;
+  });
+  expect(position).toEqual({ x: 420, y: 310 });
+});
+
+test("browser-style node navigation shortcuts go back and forward through jump history", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "A", body: "", x: 120, y: 160, width: 180, height: 120, tags: [] },
+        { id: "n0002", title: "B", body: "", x: 980, y: 520, width: 180, height: 120, tags: [] }
+      ],
+      edges: []
+    };
+    window.__MNC_STORE__?.setState({ doc: nextDoc, selectedIds: ["n0001"], focusedNodeId: "n0001", viewport: { x: 0, y: 0, scale: 1 } });
+    window.__MNC_STORE__?.getState().navigateToNode("n0002");
+  });
+
+  await page.waitForTimeout(50);
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+BracketLeft" : "Control+BracketLeft");
+
+  let selectedIds = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect(selectedIds).toEqual(["n0001"]);
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "Control+ArrowRight");
+  selectedIds = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect(selectedIds).toEqual(["n0002"]);
+});
+
+test("single-node click selection participates in browser-style navigation history", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "A", body: "", x: 120, y: 160, width: 180, height: 120, tags: [] },
+        { id: "n0002", title: "B", body: "", x: 480, y: 160, width: 180, height: 120, tags: [] }
+      ],
+      edges: []
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: ["n0001"],
+      focusedNodeId: "n0001",
+      navigationBackStack: [],
+      navigationForwardStack: [],
+      pendingNavigationNodeId: null,
+      viewport: { x: 0, y: 0, scale: 1 }
+    });
+  });
+
+  await page.getByTestId("node-n0002").click();
+  let selectedIds = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect(selectedIds).toEqual(["n0002"]);
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Control+ArrowLeft");
+  selectedIds = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect(selectedIds).toEqual(["n0001"]);
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+BracketRight" : "Control+BracketRight");
+  selectedIds = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect(selectedIds).toEqual(["n0002"]);
+});
+
+test("focused text editors do not trigger browser-style navigation shortcuts", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    store.createNode(320, 220);
+    store.selectSingle("n0001");
+    store.navigateToNode("n0002");
+  });
+  await page.waitForTimeout(50);
+
+  await page.getByTestId("node-n0002").click();
+  await page.keyboard.press("Tab");
+  const editor = page.getByTestId("node-body-editor-n0002");
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await expect(editor).toBeFocused();
+
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Control+ArrowLeft");
+
+  const selectedIds = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect(selectedIds).toEqual(["n0002"]);
+});
+
 test("tab with single node selected opens inline body editor under node", async ({ page }) => {
   await page.goto("/");
 
@@ -408,4 +557,120 @@ test("cut copy paste work in inspector title and body editors", async ({ page })
   await expect
     .poll(async () => page.evaluate(() => window.__MNC_STORE__?.getState().doc.nodes.find((node) => node.id === "n0001")?.body ?? null))
     .toBe("Clipboard Body");
+});
+
+test("canvas copy/paste duplicates the selected subgraph", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "Alpha", body: "First body", x: 120, y: 140, width: 180, height: 120, tags: [] },
+        { id: "n0002", title: "Beta", body: "Second body", x: 420, y: 140, width: 180, height: 120, tags: [] },
+        { id: "n0003", title: "Gamma", body: "", x: 760, y: 140, width: 180, height: 120, tags: [] }
+      ],
+      edges: [
+        { source: "n0001", target: "n0002", directed: true },
+        { source: "n0002", target: "n0003", directed: true }
+      ]
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: ["n0001", "n0002"],
+      selectedEdgeId: null,
+      focusedNodeId: "n0001",
+      viewport: { x: 0, y: 0, scale: 1 }
+    });
+  });
+
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+KeyC`);
+
+  await page.keyboard.press(`${mod}+KeyV`);
+
+  const result = await page.evaluate(() => {
+    const state = window.__MNC_STORE__?.getState();
+    if (!state) return null;
+    const pasted = state.doc.nodes.filter((node) => state.selectedIds.includes(node.id));
+    return {
+      selectedIds: state.selectedIds,
+      titles: pasted.map((node) => node.title),
+      positions: pasted.map((node) => ({ x: node.x, y: node.y })),
+      edges: state.doc.edges.map((edge) => `${edge.source}->${edge.target}${edge.directed ? "!" : ""}`)
+    };
+  });
+
+  expect(result).not.toBeNull();
+  if (!result) return;
+  expect(result.selectedIds).toEqual(["n0004", "n0005"]);
+  expect(result.titles).toEqual(["Alpha Copy", "Beta Copy"]);
+  expect(result.positions).toEqual([
+    { x: 156, y: 176 },
+    { x: 456, y: 176 }
+  ]);
+  expect(result.edges).toContain("n0004->n0005!");
+  expect(result.edges).not.toContain("n0005->n0006!");
+});
+
+test("canvas cut/paste moves the selected subgraph without restoring external edges", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "Alpha", body: "See [[Beta]].", x: 120, y: 140, width: 180, height: 120, tags: [] },
+        { id: "n0002", title: "Beta", body: "Second body", x: 420, y: 140, width: 180, height: 120, tags: [] },
+        { id: "n0003", title: "Gamma", body: "", x: 760, y: 140, width: 180, height: 120, tags: [] }
+      ],
+      edges: [
+        { source: "n0001", target: "n0002", directed: true },
+        { source: "n0002", target: "n0003", directed: true }
+      ]
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: ["n0001", "n0002"],
+      selectedEdgeId: null,
+      focusedNodeId: "n0001",
+      viewport: { x: 0, y: 0, scale: 1 }
+    });
+  });
+
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+KeyX`);
+
+  let state = await page.evaluate(() => ({
+    nodeIds: window.__MNC_STORE__?.getState().doc.nodes.map((node) => node.id) ?? [],
+    edges: window.__MNC_STORE__?.getState().doc.edges.map((edge) => `${edge.source}->${edge.target}${edge.directed ? "!" : ""}`) ?? []
+  }));
+  expect(state.nodeIds).toEqual(["n0003"]);
+  expect(state.edges).toEqual([]);
+
+  await page.keyboard.press(`${mod}+KeyV`);
+
+  const result = await page.evaluate(() => {
+    const state = window.__MNC_STORE__?.getState();
+    if (!state) return null;
+    const pasted = state.doc.nodes.filter((node) => state.selectedIds.includes(node.id));
+    return {
+      selectedIds: state.selectedIds,
+      titles: pasted.map((node) => node.title),
+      bodies: pasted.map((node) => node.body),
+      edges: state.doc.edges.map((edge) => `${edge.source}->${edge.target}${edge.directed ? "!" : ""}`)
+    };
+  });
+
+  expect(result).not.toBeNull();
+  if (!result) return;
+  expect(result.selectedIds).toEqual(["n0004", "n0005"]);
+  expect(result.titles).toEqual(["Alpha Copy", "Beta Copy"]);
+  expect(result.bodies[0]).toContain("[[Beta Copy|Beta]]");
+  expect(result.edges).toContain("n0004->n0005!");
+  expect(result.edges).not.toContain("n0005->n0003!");
 });

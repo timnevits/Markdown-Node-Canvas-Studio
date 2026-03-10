@@ -91,3 +91,85 @@ test("edge layer stays behind node layer", async ({ page }) => {
   expect(order.worldMagneticZ).toBeLessThan(order.edgeFrontZ);
   expect(order.edgeFrontZ).toBeLessThan(order.worldRegularZ);
 });
+
+test("body links and explicit edges to the same target render as separate offset lanes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    window.__MNC_STORE__?.setState({
+      selectedIds: ["n0001"],
+      selectedEdgeId: null,
+      doc: {
+        title: "Parallel Edges",
+        versionMajor: 0,
+        versionMinor: 3,
+        raw: "",
+        documentState: { alwaysShowBodyLinks: true },
+        styles: [],
+        rules: [],
+        nodes: [
+          { id: "n0001", title: "Source", body: "See [[Target]]", x: 120, y: 120, width: 220, height: 140, tags: [] },
+          { id: "n0002", title: "Target", body: "", x: 520, y: 220, width: 220, height: 120, tags: [] }
+        ],
+        edges: [{ source: "n0001", target: "n0002", directed: true }]
+      }
+    });
+  });
+
+  const info = await page.evaluate(() => {
+    const explicit = document.querySelector('[data-testid="edge-n0001-n0002"]') as SVGPathElement | null;
+    const body = document.querySelector('[data-testid="edge-body-n0001-n0002"]') as SVGPathElement | null;
+    if (!explicit || !body) return null;
+    const explicitMid = explicit.getPointAtLength(explicit.getTotalLength() / 2);
+    const bodyMid = body.getPointAtLength(body.getTotalLength() / 2);
+    return {
+      explicitStroke: explicit.getAttribute("stroke-dasharray"),
+      bodyStroke: body.getAttribute("stroke-dasharray"),
+      deltaX: Math.abs(explicitMid.x - bodyMid.x),
+      deltaY: Math.abs(explicitMid.y - bodyMid.y)
+    };
+  });
+
+  expect(info).not.toBeNull();
+  if (!info) return;
+  expect(info.explicitStroke).toBeNull();
+  expect(info.bodyStroke).toBe("8 7");
+  expect(info.deltaX + info.deltaY).toBeGreaterThan(4);
+});
+
+test("self-referential body links render as visible loop edges", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    window.__MNC_STORE__?.setState({
+      selectedIds: ["n0001"],
+      selectedEdgeId: null,
+      doc: {
+        title: "Self Loop",
+        versionMajor: 0,
+        versionMinor: 3,
+        raw: "",
+        documentState: { alwaysShowBodyLinks: true },
+        styles: [],
+        rules: [],
+        nodes: [{ id: "n0001", title: "Loop", body: "Repeat [[Loop]]", x: 220, y: 160, width: 240, height: 150, tags: [] }],
+        edges: []
+      }
+    });
+  });
+
+  const loop = page.getByTestId("edge-n0001-n0001");
+  await expect(loop).toBeVisible();
+
+  const bbox = await page.evaluate(() => {
+    const edge = document.querySelector('[data-testid="edge-n0001-n0001"]') as SVGPathElement | null;
+    if (!edge) return null;
+    const box = edge.getBBox();
+    return { width: box.width, height: box.height };
+  });
+
+  expect(bbox).not.toBeNull();
+  if (!bbox) return;
+  expect(bbox.width).toBeGreaterThan(20);
+  expect(bbox.height).toBeGreaterThan(20);
+});

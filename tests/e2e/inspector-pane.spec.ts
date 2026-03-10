@@ -206,6 +206,197 @@ test("document line break preview toggle preserves body line breaks in nodes", a
   });
 });
 
+test("body-link edges are contextual by default and can be always shown from the document inspector", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    window.__MNC_STORE__?.setState({
+      selectedIds: [],
+      selectedEdgeId: null,
+      doc: {
+        title: "Body Links",
+        versionMajor: 0,
+        versionMinor: 3,
+        raw: "",
+        documentState: {},
+        styles: [],
+        rules: [],
+        nodes: [
+          {
+            id: "n0001",
+            title: "Source",
+            body: "Follow [[Target]]",
+            x: 80,
+            y: 80,
+            width: 260,
+            height: 140,
+            tags: []
+          },
+          {
+            id: "n0002",
+            title: "Target",
+            body: "",
+            x: 420,
+            y: 160,
+            width: 220,
+            height: 120,
+            tags: []
+          }
+        ],
+        edges: []
+      }
+    });
+  });
+
+  await expect(page.getByTestId("edge-n0001-n0002")).toHaveCount(0);
+
+  await page.evaluate(() => window.__MNC_STORE__?.getState().selectSingle("n0001"));
+  const contextualEdge = page.getByTestId("edge-n0001-n0002");
+  await expect(contextualEdge).toBeVisible();
+  await expect(contextualEdge).toHaveAttribute("stroke-dasharray", "8 7");
+
+  await page.evaluate(() => window.__MNC_STORE__?.getState().clearSelection());
+  await expect(contextualEdge).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "Document" }).click();
+  await page.getByTestId("doc-always-show-body-links").check();
+  await expect(contextualEdge).toBeVisible();
+  await expect(contextualEdge).toHaveAttribute("stroke-dasharray", "8 7");
+});
+
+test("inspector body editor styles resolved and unresolved wiki links and cmd-click jumps to the target node", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    window.__MNC_STORE__?.setState({
+      selectedIds: ["n0001"],
+      selectedEdgeId: null,
+      doc: {
+        title: "Wiki Links",
+        versionMajor: 0,
+        versionMinor: 3,
+        raw: "",
+        documentState: {},
+        styles: [],
+        rules: [],
+        nodes: [
+          {
+            id: "n0001",
+            title: "Source",
+            body: "Go to [[Target]] and later [[Missing Scene]]",
+            x: 80,
+            y: 80,
+            width: 260,
+            height: 140,
+            tags: []
+          },
+          {
+            id: "n0002",
+            title: "Target",
+            body: "",
+            x: 520,
+            y: 220,
+            width: 220,
+            height: 120,
+            tags: []
+          }
+        ],
+        edges: []
+      }
+    });
+  });
+
+  await page.getByTestId("inspector-mode-node").click();
+  await expect(page.locator("[data-testid='inspector-body'] .cm-wiki-link-resolved")).toHaveCount(1);
+  await expect(page.locator("[data-testid='inspector-body'] .cm-wiki-link-unresolved")).toHaveCount(1);
+
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  await page.locator("[data-testid='inspector-body'] .cm-wiki-link-resolved").click({ modifiers: [modifier] });
+
+  await expect
+    .poll(async () => page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []))
+    .toEqual(["n0002"]);
+});
+
+test("inspector body editor autocompletes wiki links and can create a missing target node", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    window.__MNC_STORE__?.setState({
+      selectedIds: ["n0001"],
+      selectedEdgeId: null,
+      doc: {
+        title: "Wiki Picker",
+        versionMajor: 0,
+        versionMinor: 3,
+        raw: "",
+        documentState: {},
+        styles: [],
+        rules: [],
+        nodes: [
+          {
+            id: "n0001",
+            title: "Source",
+            body: "",
+            x: 80,
+            y: 80,
+            width: 260,
+            height: 140,
+            tags: []
+          },
+          {
+            id: "n0002",
+            title: "Target",
+            body: "",
+            x: 520,
+            y: 220,
+            width: 220,
+            height: 120,
+            tags: []
+          }
+        ],
+        edges: []
+      }
+    });
+  });
+
+  await page.getByTestId("inspector-mode-node").click();
+  await page.getByTestId("inspector-body").click();
+  await page.keyboard.type("[[Tar");
+  await expect(page.getByTestId("wiki-link-suggestions-inspector")).toContainText("Target");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("wiki-link-suggestions-inspector")).toBeHidden();
+
+  await expect
+    .poll(async () => page.evaluate(() => window.__MNC_STORE__?.getState().doc.nodes.find((node) => node.id === "n0001")?.body ?? ""))
+    .toBe("[[Target]]");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    store.setNodeBody("n0001", "");
+  });
+
+  await page.getByTestId("inspector-body").click();
+  await page.keyboard.type("[[New Scene");
+  await expect(page.getByTestId("wiki-link-suggestions-inspector")).toContainText('Create node "New Scene"');
+  await page.mouse.click(30, 30);
+  await expect(page.getByTestId("wiki-link-suggestions-inspector")).toBeHidden();
+
+  await page.getByTestId("inspector-body").click();
+  await page.keyboard.type("[[New Scene");
+  await expect(page.getByTestId("wiki-link-suggestions-inspector")).toContainText('Create node "New Scene"');
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("wiki-link-suggestions-inspector")).toBeHidden();
+
+  await expect
+    .poll(async () => page.evaluate(() => window.__MNC_STORE__?.getState().doc.nodes.some((node) => node.title === "New Scene")))
+    .toBe(true);
+  await expect
+    .poll(async () => page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []))
+    .toEqual(["n0001"]);
+});
+
 test("node style explanation shows non-default source tags and jumps to tags inspector", async ({ page }) => {
   await page.goto("/");
 
@@ -254,4 +445,131 @@ test("node style explanation shows non-default source tags and jumps to tags ins
   await panel.getByRole("button", { name: "#corner" }).first().click();
   await expect(page.getByTestId("inspector-mode-style")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("style-rename-input")).toHaveValue("corner");
+});
+
+test("tags inspector can apply the selected tag to all selected nodes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "A", body: "", x: 120, y: 140, width: 180, height: 120, tags: [] },
+        { id: "n0002", title: "B", body: "", x: 420, y: 140, width: 180, height: 120, tags: [] }
+      ],
+      edges: [],
+      styles: [
+        ...(store.doc.styles ?? []),
+        { name: "#bulk", props: {} }
+      ]
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: ["n0001", "n0002"],
+      selectedEdgeId: null
+    });
+  });
+
+  await page.getByRole("tab", { name: "Tags" }).click();
+  await page.getByTestId("style-tag-trigger").click();
+  await page.getByRole("button", { name: "#bulk" }).click();
+  await page.getByTestId("style-apply-tag").click();
+
+  const tags = await page.evaluate(() =>
+    (window.__MNC_STORE__?.getState().doc.nodes ?? []).map((node) => ({ id: node.id, tags: node.tags ?? [] }))
+  );
+
+  expect(tags).toEqual([
+    { id: "n0001", tags: ["#bulk"] },
+    { id: "n0002", tags: ["#bulk"] }
+  ]);
+});
+
+test("tags inspector can remove the selected tag from all selected nodes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "A", body: "", x: 120, y: 140, width: 180, height: 120, tags: ["#bulk"] },
+        { id: "n0002", title: "B", body: "", x: 420, y: 140, width: 180, height: 120, tags: ["#bulk"] }
+      ],
+      edges: [],
+      styles: [
+        ...(store.doc.styles ?? []).filter((style) => style.name !== "#bulk"),
+        { name: "#bulk", props: {} }
+      ]
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: ["n0001", "n0002"],
+      selectedEdgeId: null
+    });
+  });
+
+  await page.getByRole("tab", { name: "Tags" }).click();
+  await page.getByTestId("style-tag-trigger").click();
+  await page.getByRole("button", { name: "#bulk" }).click();
+  await page.getByTestId("style-remove-tag-from-selected").click();
+
+  const tags = await page.evaluate(() =>
+    (window.__MNC_STORE__?.getState().doc.nodes ?? []).map((node) => ({ id: node.id, tags: node.tags ?? [] }))
+  );
+
+  expect(tags).toEqual([
+    { id: "n0001", tags: [] },
+    { id: "n0002", tags: [] }
+  ]);
+});
+
+test("deleting an in-use tag requires confirmation and removes it from all nodes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "A", body: "", x: 120, y: 140, width: 180, height: 120, tags: ["#bulk"] },
+        { id: "n0002", title: "B", body: "", x: 420, y: 140, width: 180, height: 120, tags: ["#bulk"] }
+      ],
+      edges: [],
+      styles: [
+        ...(store.doc.styles ?? []).filter((style) => style.name !== "#bulk"),
+        { name: "#bulk", props: { bg: "#ff0000" } }
+      ]
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: ["n0001"],
+      selectedEdgeId: null
+    });
+  });
+
+  await page.getByRole("tab", { name: "Tags" }).click();
+  await page.getByTestId("style-tag-trigger").click();
+  await page.getByRole("button", { name: "#bulk" }).click();
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("remove the tag from 2 nodes");
+    await dialog.accept();
+  });
+  await page.getByTestId("style-remove-tag").click();
+
+  const result = await page.evaluate(() => ({
+    styles: window.__MNC_STORE__?.getState().doc.styles?.map((style) => style.name) ?? [],
+    tags: (window.__MNC_STORE__?.getState().doc.nodes ?? []).map((node) => ({ id: node.id, tags: node.tags ?? [] }))
+  }));
+
+  expect(result.styles).not.toContain("#bulk");
+  expect(result.tags).toEqual([
+    { id: "n0001", tags: [] },
+    { id: "n0002", tags: [] }
+  ]);
 });

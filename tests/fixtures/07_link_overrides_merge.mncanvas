@@ -1,14 +1,14 @@
 # tests/fixtures/07_link_overrides_merge.mncanvas
 # Purpose: Link overrides merge with derived edges; later overrides win per key.
 # Expected:
-# - Derived edge A01 -> A02 exists from inline link
+# - Derived edge A01 -> A02 exists from wiki link
 # - Override supplies route/line/width
 # - Second override changes route and adds label; route should be final value
 
 = canvas: Link Override Merge v0.3
 
 == A01: Source
-[To target](mnc:A02 "Control")
+[[Target|To target]]
 
 == A02: Target
 Done.

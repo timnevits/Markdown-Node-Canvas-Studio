@@ -18,6 +18,16 @@ pub fn read_mnc_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| err.to_string())
 }
 
+pub fn write_backup_copy(path: &Path) -> Result<(), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "Invalid backup file name".to_string())?;
+    let backup_path = path.with_file_name(format!("{file_name}.bak"));
+    fs::copy(path, &backup_path).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 pub fn has_mncanvas_extension(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -101,8 +111,6 @@ pub struct ProjectionNode {
     pub width: i32,
     pub height: i32,
     #[serde(default)]
-    pub magnet: bool,
-    #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
     pub base_style: Option<String>,
@@ -140,6 +148,8 @@ pub struct ProjectionDocumentSettings {
     pub show_multiple_emoji: bool,
     #[serde(default)]
     pub show_line_breaks_in_text_preview: bool,
+    #[serde(default)]
+    pub always_show_body_links: bool,
 }
 
 pub fn canonicalize_projection(input: ProjectionDocument) -> Result<String, String> {
@@ -156,9 +166,6 @@ pub fn canonicalize_projection(input: ProjectionDocument) -> Result<String, Stri
             ];
             if !node.tags.is_empty() {
                 props.push(("tags".to_string(), Some(node.tags.join(","))));
-            }
-            if node.magnet {
-                props.push(("magnet".to_string(), None));
             }
             if let Some(style) = node.base_style {
                 if !style.trim().is_empty() {
@@ -205,6 +212,7 @@ pub fn canonicalize_projection(input: ProjectionDocument) -> Result<String, Stri
             hide_resize_corner: input.settings.hide_resize_corner,
             show_multiple_emoji: input.settings.show_multiple_emoji,
             show_line_breaks_in_text_preview: input.settings.show_line_breaks_in_text_preview,
+            always_show_body_links: input.settings.always_show_body_links,
         },
         styles: input
             .styles
@@ -232,8 +240,13 @@ pub fn canonicalize_projection(input: ProjectionDocument) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_mncanvas_extension, has_legacy_mnc_md_extension, has_mncanvas_extension, has_supported_mnc_extension};
+    use super::{
+        ensure_mncanvas_extension, has_legacy_mnc_md_extension, has_mncanvas_extension, has_supported_mnc_extension,
+        write_backup_copy,
+    };
+    use std::fs;
     use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn keeps_mncanvas_extension_when_present() {
@@ -261,5 +274,24 @@ mod tests {
         assert!(has_supported_mnc_extension(Path::new("/tmp/a.mnc.md")));
         assert!(has_legacy_mnc_md_extension(Path::new("/tmp/a.mnc.md")));
         assert!(!has_supported_mnc_extension(Path::new("/tmp/a.md")));
+    }
+
+    #[test]
+    fn writes_sibling_bak_copy() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).expect("stamp").as_nanos();
+        let dir = std::env::temp_dir().join(format!("mnc-backup-test-{stamp}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let source = dir.join("canvas.mncanvas");
+        fs::write(&source, "= canvas: Backup v0.3\n").expect("write source");
+
+        write_backup_copy(&source).expect("write backup");
+
+        let backup = dir.join("canvas.mncanvas.bak");
+        let content = fs::read_to_string(&backup).expect("read backup");
+        assert_eq!(content, "= canvas: Backup v0.3\n");
+
+        let _ = fs::remove_file(&backup);
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_dir(&dir);
     }
 }

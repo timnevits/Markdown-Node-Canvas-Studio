@@ -19,7 +19,7 @@ These two lines should remain in the node body as Markdown:
 - link: A01 -> A02 route=bezier
 - rule: #y -> style Danger
 
-And this is a real inline edge: [Go](mnc:A02 "Choice")
+And this is a real inline edge: [[Target Node|Go]]
 
 == A02: Target Node
 Reached.

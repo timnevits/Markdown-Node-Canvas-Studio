@@ -50,6 +50,7 @@ interface RustDocumentSettings {
   style_tag_previews?: boolean;
   show_multiple_emoji?: boolean;
   show_line_breaks_in_text_preview?: boolean;
+  always_show_body_links?: boolean;
 }
 
 interface RustGraph {
@@ -86,8 +87,10 @@ export interface TearOffStatePayload {
   allTags?: string[];
   styles?: MncStyle[];
   rules?: MncLegacyRule[];
+  allNodes?: Array<{ id: string; title: string }>;
   styleTagPreviews?: boolean;
   showMultipleEmoji?: boolean;
+  alwaysShowBodyLinks?: boolean;
   requesterLabel?: string;
 }
 
@@ -99,6 +102,12 @@ export interface TearOffRequestPayload {
 export interface TearOffBodyUpdatePayload {
   nodeId: string;
   body: string;
+}
+
+export interface TearOffEditSessionPayload {
+  nodeId: string;
+  field: "title" | "body";
+  requesterLabel: string;
 }
 
 export interface TearOffTagsUpdatePayload {
@@ -131,7 +140,6 @@ interface RustProjectionNode {
   y: number;
   width: number;
   height: number;
-  magnet: boolean;
   tags: string[];
 }
 
@@ -153,6 +161,7 @@ interface RustProjectionDocument {
     style_tag_previews?: boolean;
     show_multiple_emoji?: boolean;
     show_line_breaks_in_text_preview?: boolean;
+    always_show_body_links?: boolean;
   };
   styles: Array<{ name: string; props: Array<[string, string]> }>;
   rules: Array<{ tag: string; style: string }>;
@@ -169,6 +178,7 @@ export interface BodyEditorBootstrapPayload {
   title_font?: string;
   tags?: string[];
   all_tags?: string[];
+  all_nodes?: Array<{ id: string; title: string }>;
   styles?: MncStyle[];
   rules?: MncLegacyRule[];
   style_tag_previews?: boolean;
@@ -192,7 +202,8 @@ export async function canonicalizeWithBackend(doc: MncDocument): Promise<string>
       hide_resize_corner: Boolean(doc.documentState?.hideResizeCorner),
       style_tag_previews: Boolean(doc.documentState?.styleTagPreviews),
       show_multiple_emoji: Boolean(doc.documentState?.showMultipleEmoji),
-      show_line_breaks_in_text_preview: Boolean(doc.documentState?.showLineBreaksInTextPreview)
+      show_line_breaks_in_text_preview: Boolean(doc.documentState?.showLineBreaksInTextPreview),
+      always_show_body_links: Boolean(doc.documentState?.alwaysShowBodyLinks)
     },
     styles: (doc.styles ?? []).map((style) => ({
       name: style.name,
@@ -210,7 +221,6 @@ export async function canonicalizeWithBackend(doc: MncDocument): Promise<string>
       y: Math.round(node.y),
       width: Math.round(node.width),
       height: Math.round(node.height),
-      magnet: Boolean(node.magnet),
       tags: node.tags ?? []
     })),
     edges: doc.edges.map((edge) => ({
@@ -291,6 +301,7 @@ export async function openBodyTearOffWindow(
   titleFont: string,
   tags: string[],
   allTags: string[],
+  allNodes: Array<{ id: string; title: string }>,
   styles: MncStyle[],
   rules: MncLegacyRule[],
   styleTagPreviews: boolean,
@@ -309,6 +320,7 @@ export async function openBodyTearOffWindow(
     titleFont,
     tags,
     allTags,
+    allNodes,
     styles,
     rules,
     styleTagPreviews,
@@ -438,7 +450,6 @@ function mapRustToDoc(response: RustParseResponse): MncDocument {
       y: Number.parseInt(pos[1] ?? "80", 10),
       width: Number.parseInt(size[0] ?? "220", 10),
       height: Number.parseInt(size[1] ?? "120", 10),
-      magnet: props.has("magnet"),
       tags: (props.get("tags") ?? "")
         .split(",")
         .map((tag) => tag.trim())
@@ -473,7 +484,8 @@ function mapRustToDoc(response: RustParseResponse): MncDocument {
       hideResizeCorner: Boolean(response.document.settings?.hide_resize_corner),
       styleTagPreviews: Boolean(response.document.settings?.style_tag_previews),
       showMultipleEmoji: Boolean(response.document.settings?.show_multiple_emoji),
-      showLineBreaksInTextPreview: Boolean(response.document.settings?.show_line_breaks_in_text_preview)
+      showLineBreaksInTextPreview: Boolean(response.document.settings?.show_line_breaks_in_text_preview),
+      alwaysShowBodyLinks: Boolean(response.document.settings?.always_show_body_links)
     },
     nodes,
     edges,

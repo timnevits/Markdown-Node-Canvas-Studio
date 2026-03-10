@@ -25,6 +25,10 @@ export interface CubicBezier {
   y2: number;
 }
 
+interface EdgeBezierOptions {
+  laneOffset?: number;
+}
+
 export function nodeCenter(node: MncNode): Point {
   return {
     x: node.x + node.width / 2,
@@ -96,7 +100,12 @@ export function edgeScreenLine(source: MncNode, target: MncNode, viewport: Viewp
   };
 }
 
-export function edgeScreenBezier(source: MncNode, target: MncNode, viewport: Viewport): CubicBezier {
+export function edgeScreenBezier(
+  source: MncNode,
+  target: MncNode,
+  viewport: Viewport,
+  options: EdgeBezierOptions = {}
+): CubicBezier {
   const sourceCenterWorld = nodeCenter(source);
   const targetCenterWorld = nodeCenter(target);
   const sourceAnchorWorld = edgeAnchor(source, targetCenterWorld);
@@ -114,19 +123,51 @@ export function edgeScreenBezier(source: MncNode, target: MncNode, viewport: Vie
   const dx = line.x2 - line.x1;
   const dy = line.y2 - line.y1;
   const distance = Math.hypot(dx, dy);
-  const control = Math.max(36, Math.min(160, distance * 0.35));
+  const control = Math.max(44, Math.min(184, distance * 0.42));
   const sourceNormal = { x: sourceNormalWorld.x * viewport.scale, y: sourceNormalWorld.y * viewport.scale };
   const targetNormal = { x: targetNormalWorld.x * viewport.scale, y: targetNormalWorld.y * viewport.scale };
+  const laneOffset = options.laneOffset ?? 0;
+  const perpendicular = distance > 0 ? { x: -dy / distance, y: dx / distance } : { x: 0, y: 1 };
+  const offsetX = perpendicular.x * laneOffset;
+  const offsetY = perpendicular.y * laneOffset;
 
   return {
-    x1: line.x1,
-    y1: line.y1,
-    cx1: line.x1 + sourceNormal.x * control,
-    cy1: line.y1 + sourceNormal.y * control,
-    cx2: line.x2 + targetNormal.x * control,
-    cy2: line.y2 + targetNormal.y * control,
-    x2: line.x2,
-    y2: line.y2
+    x1: line.x1 + offsetX,
+    y1: line.y1 + offsetY,
+    cx1: line.x1 + sourceNormal.x * control + offsetX,
+    cy1: line.y1 + sourceNormal.y * control + offsetY,
+    cx2: line.x2 + targetNormal.x * control + offsetX,
+    cy2: line.y2 + targetNormal.y * control + offsetY,
+    x2: line.x2 + offsetX,
+    y2: line.y2 + offsetY
+  };
+}
+
+export function edgeSelfLoopBezier(node: MncNode, viewport: Viewport, options: EdgeBezierOptions = {}): CubicBezier {
+  const laneOffset = options.laneOffset ?? 0;
+  const startWorld = {
+    x: node.x + node.width * 0.78,
+    y: node.y
+  };
+  const endWorld = {
+    x: node.x + node.width,
+    y: node.y + node.height * 0.24
+  };
+  const start = worldToScreen(startWorld, viewport);
+  const end = worldToScreen(endWorld, viewport);
+  const scale = viewport.scale;
+  const outward = Math.max(42, node.width * 0.28 * scale) + Math.abs(laneOffset);
+  const upward = Math.max(54, node.height * 0.42 * scale) + Math.abs(laneOffset) * 0.6;
+
+  return {
+    x1: start.x,
+    y1: start.y,
+    cx1: start.x + outward,
+    cy1: start.y - upward,
+    cx2: end.x + outward,
+    cy2: end.y - upward * 0.45,
+    x2: end.x,
+    y2: end.y
   };
 }
 

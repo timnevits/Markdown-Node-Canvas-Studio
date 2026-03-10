@@ -38,6 +38,7 @@ const PASS_FIXTURES: &[&str] = &[
     "26_malformed_alias_failure.mncanvas",
     "27_alias_to_id_canonicalization.mncanvas",
     "28_mixed_legacy_new_migration.mncanvas",
+    "30_feature_stress_canvas.mncanvas",
 ];
 
 const FAIL_FIXTURES: &[&str] = &[
@@ -67,14 +68,12 @@ const GRAPH_PASS_FIXTURES: &[&str] = &[
     "21_tag_precedence_by_order.mncanvas",
     "22_undefined_tag_noop.mncanvas",
     "23_title_alias_unique_success.mncanvas",
+    "24_title_alias_ambiguity_failure.mncanvas",
+    "25_title_alias_missing_failure.mncanvas",
+    "26_malformed_alias_failure.mncanvas",
     "27_alias_to_id_canonicalization.mncanvas",
     "28_mixed_legacy_new_migration.mncanvas",
-];
-
-const GRAPH_FAIL_FIXTURES: &[(&str, &str)] = &[
-    ("24_title_alias_ambiguity_failure.mncanvas", "E_ALIAS_AMBIGUOUS"),
-    ("25_title_alias_missing_failure.mncanvas", "E_ALIAS_UNRESOLVED"),
-    ("26_malformed_alias_failure.mncanvas", "E_ALIAS_MALFORMED"),
+    "30_feature_stress_canvas.mncanvas",
 ];
 
 #[test]
@@ -118,14 +117,6 @@ fn graph_fixtures_validate_alias_rules() {
         let graph = derive_graph(&parsed);
         assert!(graph.is_ok(), "expected graph success for {fixture}: {graph:?}");
     }
-
-    for (fixture, expected_error) in GRAPH_FAIL_FIXTURES {
-        let input = load_fixture(fixture);
-        let parsed = parse_document(&input).expect("parse graph failure fixture");
-        let graph = derive_graph(&parsed);
-        let err = graph.expect_err("expected graph failure");
-        assert_eq!(err.to_string(), *expected_error, "unexpected graph error for {fixture}");
-    }
 }
 
 #[test]
@@ -156,7 +147,7 @@ fn canonicalization_orders_sections_and_props() {
     assert!(idx_node_b02 < idx_link_l1);
 
     assert!(canonical.contains(
-        "== B02: Second Node (pos=20,20 size=200x120 tags=#b,#a magnet layer=front seq=2 extra=ok)"
+        "== B02: Second Node (pos=20,20 size=200x120 tags=#b,#a layer=front seq=2 extra=ok)"
     ));
     assert!(canonical.contains(
         "- link: A01 -> B02 id=L2 type=Control route=orthogonal line=solid width=2 color=#88aaff arrow=end label=call"
@@ -167,12 +158,11 @@ fn canonicalization_orders_sections_and_props() {
 }
 
 #[test]
-fn canonicalization_rewrites_alias_targets_to_ids() {
+fn canonicalization_preserves_wiki_links_with_display_text() {
     let input = load_fixture("27_alias_to_id_canonicalization.mncanvas");
     let doc = parse_document(&input).expect("parse fixture");
     let canonical = canonicalize(&doc);
-    assert!(canonical.contains("[jump](mnc:T01 \"Choice\")"));
-    assert!(!canonical.contains("mnc:\"Target Node\""));
+    assert!(canonical.contains("[[Target Node|jump]]"));
 }
 
 #[test]
@@ -190,12 +180,12 @@ fn canonicalization_migrates_legacy_styles_to_unified_tags() {
 }
 
 #[test]
-fn canonicalization_does_not_rewrite_aliases_inside_code_fences() {
-    let input = "= canvas: Fence Alias v0.3\n\n== A01: Source\n```md\n[demo](mnc:\"Target\")\n```\nOutside [go](mnc:\"Target\")\n\n== T01: Target\n";
+fn canonicalization_preserves_wiki_links_inside_and_outside_code_fences() {
+    let input = "= canvas: Fence Wiki v0.3\n\n== A01: Source\n```md\n[[Target|demo]]\n```\nOutside [[Target|go]]\n\n== T01: Target\n";
     let doc = parse_document(input).expect("parse fixture");
     let canonical = canonicalize(&doc);
-    assert!(canonical.contains("```md\n[demo](mnc:\"Target\")\n```"));
-    assert!(canonical.contains("Outside [go](mnc:T01)"));
+    assert!(canonical.contains("```md\n[[Target|demo]]\n```"));
+    assert!(canonical.contains("Outside [[Target|go]]"));
 }
 
 #[test]

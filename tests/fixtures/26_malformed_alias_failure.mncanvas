@@ -1,15 +1,13 @@
 # tests/fixtures/26_malformed_alias_failure.mncanvas
-# Purpose: Malformed alias syntax is a deterministic validation error.
-# Expected: FAIL
-# Expected error code: E_ALIAS_MALFORMED
+# Purpose: Malformed wiki-like text remains plain text and does not derive an edge.
+# Expected: PASS
 # Expected:
-# - Target starts with mnc:" but is not a valid closed alias token.
-# - Validation fails deterministically with E_ALIAS_MALFORMED.
+# - Unclosed [[Unclosed Alias remains body text with no derived edge.
 
 = canvas: Malformed Alias Failure v0.3
 
 == A01: Source
-Malformed alias [x](mnc:"Unclosed Alias).
+Malformed wiki-like text [[Unclosed Alias
 
 == B01: Unclosed Alias
 Present but should not be resolved due to malformed syntax.

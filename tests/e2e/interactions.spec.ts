@@ -126,3 +126,93 @@ test("command-click adds to selection and command-drag moves all selected nodes"
   expect(dxA).toBe(dxB);
   expect(dyA).toBe(dyB);
 });
+
+test("lasso uses full containment by default and Option-drag switches to intersect mode", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "A", body: "", x: 100, y: 100, width: 180, height: 120, tags: [] },
+        { id: "n0002", title: "B", body: "", x: 320, y: 100, width: 180, height: 120, tags: [] }
+      ],
+      edges: []
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: [],
+      selectedEdgeId: null,
+      viewport: { x: 0, y: 0, scale: 1 }
+    });
+  });
+
+  const canvas = page.getByTestId("canvas-root");
+  const box = await canvas.boundingBox();
+  expect(box).not.toBeNull();
+  if (!box) return;
+
+  const start = { x: box.x + 80, y: box.y + 80 };
+  const end = { x: box.x + 380, y: box.y + 250 };
+
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y);
+  await page.mouse.up();
+
+  const containSelected = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect([...containSelected].sort()).toEqual(["n0001"]);
+
+  await page.keyboard.down("Alt");
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y);
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+
+  const intersectSelected = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect([...intersectSelected].sort()).toEqual(["n0001", "n0002"]);
+});
+
+test("lasso still commits when mouse is released over a node", async ({ page }) => {
+  await page.goto("/");
+
+  await page.evaluate(() => {
+    const store = window.__MNC_STORE__?.getState();
+    if (!store) return;
+    const nextDoc = {
+      ...store.doc,
+      nodes: [
+        { id: "n0001", title: "A", body: "", x: 120, y: 120, width: 180, height: 120, tags: [] },
+        { id: "n0002", title: "B", body: "", x: 420, y: 120, width: 180, height: 120, tags: [] }
+      ],
+      edges: []
+    };
+    window.__MNC_STORE__?.setState({
+      doc: nextDoc,
+      selectedIds: [],
+      selectedEdgeId: null,
+      viewport: { x: 0, y: 0, scale: 1 }
+    });
+  });
+
+  const canvas = page.getByTestId("canvas-root");
+  const box = await canvas.boundingBox();
+  expect(box).not.toBeNull();
+  if (!box) return;
+
+  await page.keyboard.down("Alt");
+  await page.mouse.move(box.x + 80, box.y + 80);
+  await page.mouse.down();
+  const nodeBox = await page.getByTestId("node-n0002").boundingBox();
+  expect(nodeBox).not.toBeNull();
+  if (!nodeBox) return;
+  await page.mouse.move(nodeBox.x + nodeBox.width / 2, nodeBox.y + nodeBox.height / 2);
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+
+  const selected = await page.evaluate(() => window.__MNC_STORE__?.getState().selectedIds ?? []);
+  expect([...selected].sort()).toEqual(["n0001", "n0002"]);
+});

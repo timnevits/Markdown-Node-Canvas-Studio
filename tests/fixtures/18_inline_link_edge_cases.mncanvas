@@ -2,16 +2,16 @@
 # Purpose: Lock in supported inline link extraction behaviors.
 # Includes:
 # - multiple inline links on one line
-# - a normal URL with nested parentheses (should NOT be treated as mnc edge)
-# - link text containing an escaped closing bracket \]
+# - a normal URL with nested parentheses (should NOT be treated as a canvas edge)
+# - display text differing from the target title
 # Expected:
 # - Derived edges: A01 -> A02, A01 -> A03, A01 -> A04 exist
-# - No edge is created for the normal URL link (it is not mnc:)
+# - No edge is created for the normal URL link
 
 = canvas: Inline Link Edge Cases v0.3
 
 == A01: Source
-One line, multiple mnc links: [A02](mnc:A02 "Choice") and [A03](mnc:A03 "Reference") and [Escaped \] Bracket Text](mnc:A04 "Choice").
+One line, multiple wiki links: [[Target 2|A02]] and [[Target 3|A03]] and [[Target 4|Escaped Bracket Text]].
 
 Normal URL with parentheses should not be an edge:
 [Wikipedia example](https://en.wikipedia.org/wiki/Function_(mathematics))

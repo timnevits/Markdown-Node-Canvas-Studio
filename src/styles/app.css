@@ -339,6 +339,30 @@ body,
   -webkit-user-select: none;
 }
 
+.canvas-node-body-link {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  line-height: inherit;
+}
+
+.canvas-node-body-link-resolved {
+  color: #1d4ed8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.canvas-node-body-link-unresolved {
+  color: #b45309;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
 .canvas-node-title-editor {
   width: 100%;
   border: 1px solid transparent;
@@ -1354,6 +1378,30 @@ body,
   color: #64748b;
 }
 
+.cm-editor .cm-wiki-link {
+  border-radius: 6px;
+  padding: 0 1px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cm-editor .cm-wiki-link-resolved {
+  color: #1d4ed8;
+  background: color-mix(in srgb, #dbeafe 38%, transparent);
+}
+
+.cm-editor.cm-wiki-link-follow-cursor,
+.cm-editor.cm-wiki-link-follow-cursor .cm-content,
+.cm-editor.cm-wiki-link-follow-cursor .cm-wiki-link-resolved {
+  cursor: pointer;
+}
+
+.cm-editor .cm-wiki-link-unresolved {
+  color: #b45309;
+  background: color-mix(in srgb, #fef3c7 46%, transparent);
+  text-decoration-style: dotted;
+}
+
 
 .tag-picker-row {
   display: grid;
@@ -1536,9 +1584,52 @@ body,
 
 .tag-rename-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 34px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tag-membership-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+  align-items: stretch;
+  margin-top: 8px;
+}
+
+.tag-membership-row > button {
+  min-width: 0;
+}
+
+.tag-danger-row {
+  display: flex;
   align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.tag-danger-row .danger-button {
+  flex: 0 0 auto;
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.tag-danger-row .danger-button:hover:not(:disabled) {
+  border-color: #f87171;
+  background: #fee2e2;
+}
+
+.tag-danger-row .danger-button:disabled {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.tag-danger-copy {
+  min-width: 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.35;
 }
 
 .tag-rename-prefix {
@@ -1553,6 +1644,16 @@ body,
 
 .tag-rename-input {
   padding-left: 22px !important;
+}
+
+.tag-rename-input:disabled {
+  color: #94a3b8;
+  background: #f8fafc;
+  cursor: not-allowed;
+}
+
+.tag-rename-field:has(.tag-rename-input:disabled) .tag-rename-prefix {
+  color: #cbd5e1;
 }
 
 .row-rename {

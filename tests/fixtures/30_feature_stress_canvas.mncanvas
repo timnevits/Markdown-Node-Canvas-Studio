@@ -1,0 +1,261 @@
+= canvas: Feature Stress Canvas v0.3
+
+- doc: showMultipleEmoji=true showLineBreaksInTextPreview=true
+
+== style: #default
+- bg: #f5f1e8
+- border: #314158
+- borderWidth: 2
+- borderStyle: solid
+- textFont: Georgia
+- titleFont: Georgia
+- cornerRadius: 12
+
+== style: #green
+- bg: #9bd36a
+- border: #4e8b2f
+- sticker: ✅
+
+== style: #blue
+- bg: #63c7eb
+- border: #2486a8
+- sticker: 🌊
+
+== style: #mono
+- textFont: Monaco
+- titleFont: Monaco
+
+== style: #serif
+- textFont: Georgia
+- titleFont: Georgia
+
+== style: #urgent
+- border: #d74b4b
+- borderStyle: dashed
+- titleColor: #8f1e1e
+- textColor: #751818
+- sticker: 🚨
+
+== style: #soft
+- border: #7b93b7
+- opacity: 0.92
+- cornerRadius: 18
+
+== style: #corner
+- titleFont: Georgia
+- cornerRadius: 22
+- titleColor: #163d8f
+
+== style: #cat
+- titleFont: Georgia
+- titleColor: #70561f
+- border: #ccb25d
+- sticker: 🐈
+
+== style: #fish
+- textColor: #174a8b
+- border: #5aa7d6
+- sticker: 🐟
+
+== style: #done
+- border: #5aa12e
+- titleColor: #295b12
+- sticker: ✅
+
+== style: #question
+- borderStyle: dotted
+- border: #8a6fd1
+- sticker: ❓
+
+== style: #sticky
+- bg: #f1eb72
+- border: #b8a33a
+- sticker: 📌
+
+== style: #fade
+- opacity: 0.78
+
+== style: #sun
+- bg: #ffd56a
+- border: #d59b15
+- sticker: ☀️
+
+== style: #night
+- bg: #35425f
+- border: #182133
+- titleColor: #eef3ff
+- textColor: #e1e8ff
+- sticker: 🌙
+
+== style: #mag
+- magnetic: true
+
+== style: #warm
+- bg: #f4b18c
+- border: #b86c49
+- titleColor: #6b2c16
+- textColor: #6b2c16
+
+== N001: Launch Pad (pos=60,60 size=250x170 tags=#green,#mono,#done,#mag seq=1)
+# Launch
+This canvas is for stress testing.
+Follow [[Intake Queue|Intake]] or [[Visual Map|Map]].
+
+== N002: Intake Queue (pos=350,60 size=250x170 tags=#blue,#soft seq=2)
+## Intake
+Capture loose notes, then route them onward.
+Next: [[Triage Desk|Triaging]]
+
+== N003: Triage Desk (pos=640,60 size=250x190 tags=#urgent,#serif,#question seq=3)
+Questions to settle:
+- What is blocked?
+- What ships first?
+- What gets ignored?
+
+== N004: Daily Review (pos=930,60 size=240x170 tags=#sun,#soft seq=4)
+Morning sweep.
+Check [[Launch Pad]] and [[Search Ideas]].
+
+== N005: Archive Lane (pos=1220,60 size=250x170 tags=#fade,#serif seq=5)
+This is intentionally quiet.
+It is useful for opacity testing.
+
+== N006: Visual Map (pos=60,280 size=250x190 tags=#sticky,#corner,#mag seq=6)
+## Map
+This node has extra roundness and a sticky note vibe.
+Useful when testing emoji previews and title inheritance.
+
+== N007: Service Notes (pos=350,280 size=260x190 tags=#green,#cat seq=7)
+Service narratives live here.
+Body text should keep line breaks.
+
+Line two.
+Line three.
+
+== N008: Ocean Thread (pos=660,280 size=250x180 tags=#blue,#fish,#soft seq=8)
+Track watery ideas and linked references.
+See [[Moon Room]].
+
+== N009: Research Stack (pos=950,280 size=250x210 tags=#mono,#question seq=9)
+```md
+[[Spec Drift|Inside code fences]]
+```
+Outside the fence, the real link is [[Spec Drift]].
+
+== N010: Spec Drift (pos=1240,280 size=250x190 tags=#question,#urgent seq=10)
+The code is truth.
+The old spec is only a hint.
+
+== N011: Garden Path (pos=60,530 size=250x180 tags=#green,#soft seq=11)
+Green path for calm planning.
+Routes to [[Warm Draft]].
+
+== N012: Serif Essay (pos=350,530 size=250x190 tags=#serif,#warm seq=12)
+Longer text feels more editorial here.
+Try changing fonts, colors, and tags.
+
+== N013: Terminal Node (pos=650,530 size=250x180 tags=#mono,#night seq=13)
+Monaco plus dark styling.
+Good for contrast testing.
+
+== N014: Moon Room (pos=950,530 size=260x190 tags=#night,#soft seq=14)
+Late-night planning room.
+Use this one to test dark-ish palettes.
+
+== N015: Search Ideas (pos=1260,530 size=250x200 tags=#blue,#question seq=15)
+Possible search targets:
+- title
+- body
+- tags
+- edges
+
+== N016: Emoji Parade (pos=60,780 size=270x210 tags=#sticky,#cat,#fish,#done seq=16)
+This node should show multiple emoji when the document setting is enabled.
+It also exercises tag order precedence.
+
+== N017: Warm Draft (pos=370,780 size=250x180 tags=#warm,#serif seq=17)
+Gentler colors for exploratory writing.
+Follow [[Compare Fonts]].
+
+== N018: Compare Fonts (pos=670,780 size=250x180 tags=#mono,#corner,#cat seq=18)
+Title styling should come from #cat and #corner.
+Text styling should come from #mono.
+
+== N019: Edge Styles (pos=970,780 size=260x210 tags=#blue,#urgent seq=19)
+This node exists to host explicit edge overrides.
+Check dashed, dotted, orthogonal, and labels.
+
+== N020: Tear-Off Target (pos=1280,780 size=260x200 tags=#green,#soft,#fish seq=20)
+Open me in the body popover or tear-off window.
+Then test undo, tags, and explanation popovers.
+
+== N021: Sticky Reminder (pos=60,1040 size=240x180 tags=#sticky,#done seq=21)
+Do the thing.
+Then mark it done.
+
+== N022: Cat Corner (pos=340,1040 size=250x180 tags=#cat,#corner,#soft seq=22)
+Rounded serif cat corner.
+Very useful for chip preview checks.
+
+== N023: Fish Ledger (pos=640,1040 size=250x180 tags=#fish,#mono seq=23)
+Inventory of slippery tasks.
+Make sure chip styling reflects local tag props.
+
+== N024: Undo Lab (pos=940,1040 size=280x210 tags=#urgent,#question,#mono,#mag seq=24)
+Use this node while testing undo and redo.
+Move me, edit me, and then undo in different orders.
+
+== N025: Export Draft (pos=1270,1040 size=250x180 tags=#serif,#done seq=25)
+Potential markdown export content.
+Includes headings, paragraphs, and edges.
+
+== N026: Alias Hop (pos=60,1290 size=250x190 tags=#blue,#soft seq=26)
+Jump directly to [[Finale]].
+Jump back to [[Launch Pad]].
+
+== N027: Dense Cluster A (pos=370,1290 size=230x170 tags=#green,#fade seq=27)
+Small cluster node.
+
+== N028: Dense Cluster B (pos=620,1290 size=230x170 tags=#warm,#fade seq=28)
+Another compact node.
+
+== N029: Dense Cluster C (pos=870,1290 size=230x170 tags=#night,#fade seq=29)
+Third compact node.
+
+== N030: Finale (pos=1120,1290 size=290x220 tags=#sun,#done,#question seq=30)
+# Finale
+This closes the stress canvas.
+
+Try:
+- multi-select
+- tear-off
+- style explanation
+- undo/redo
+- search later
+
+- link: N001 -> N002 id=L001 type=Flow route=orthogonal line=solid width=2 color=#3a6e96 arrow=end label="seed"
+- link: N002 -> N003 id=L002 type=Flow route=orthogonal line=solid width=2 color=#3a6e96 arrow=end
+- link: N003 -> N009 id=L003 type=Reference route=bezier line=dashed width=2 color=#8a6fd1 arrow=end
+- link: N003 -> N010 id=L004 type=Escalate route=straight line=dotted width=2 color=#d74b4b arrow=end label="spec"
+- link: N004 -> N001 id=L005 type=Loop route=bezier line=solid width=2 color=#d59b15 arrow=end
+- link: N006 - N007 id=L006 type=Cluster line=dashed width=2 color=#8a8a8a arrow=none
+- link: N007 -> N012 id=L007 type=Draft route=straight line=solid width=2 color=#4e8b2f arrow=end
+- link: N008 -> N014 id=L008 type=Reference route=bezier line=solid width=2 color=#2486a8 arrow=end
+- link: N009 -> N010 id=L009 type=Reference route=orthogonal line=dashed width=2 color=#8a6fd1 arrow=end
+- link: N011 -> N017 id=L010 type=Flow route=straight line=solid width=2 color=#4e8b2f arrow=end
+- link: N012 -> N018 id=L011 type=Compare route=bezier line=solid width=2 color=#b86c49 arrow=end
+- link: N013 - N014 id=L012 type=Pair line=dotted width=2 color=#52607e arrow=none
+- link: N015 -> N024 id=L013 type=Query route=orthogonal line=solid width=2 color=#2486a8 arrow=end
+- link: N016 -> N021 id=L014 type=Action route=bezier line=solid width=2 color=#5aa12e arrow=end
+- link: N017 -> N025 id=L015 type=Export route=straight line=dashed width=2 color=#b86c49 arrow=end
+- link: N018 -> N019 id=L016 type=Inspect route=straight line=solid width=2 color=#70561f arrow=end
+- link: N019 -> N020 id=L017 type=TearOff route=orthogonal line=solid width=2 color=#d74b4b arrow=end
+- link: N020 -> N024 id=L018 type=Undo route=bezier line=solid width=2 color=#2486a8 arrow=end label="history"
+- link: N021 - N022 id=L019 type=Pair line=dashed width=2 color=#b8a33a arrow=none
+- link: N022 -> N023 id=L020 type=Preview route=straight line=solid width=2 color=#ccb25d arrow=end
+- link: N023 -> N024 id=L021 type=Probe route=straight line=dotted width=2 color=#5aa7d6 arrow=end
+- link: N024 -> N025 id=L022 type=Export route=bezier line=solid width=2 color=#d74b4b arrow=end
+- link: N026 -> N030 id=L023 type=Hop route=orthogonal line=solid width=2 color=#2486a8 arrow=end
+- link: N027 - N028 id=L024 type=Cluster line=solid width=2 color=#7b93b7 arrow=none
+- link: N028 - N029 id=L025 type=Cluster line=solid width=2 color=#7b93b7 arrow=none
+- link: N029 - N030 id=L026 type=Cluster line=solid width=2 color=#7b93b7 arrow=none

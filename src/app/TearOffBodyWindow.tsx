@@ -12,6 +12,7 @@ import {
   listenTauriEvent,
   takeBodyEditorBootstrap,
   type TearOffBodyUpdatePayload,
+  type TearOffEditSessionPayload,
   type TearOffTagsUpdatePayload,
   type TearOffTitleUpdatePayload,
   type TearOffClosedPayload,
@@ -26,10 +27,13 @@ const STATE_EVENT = "mnc://tearoff/state";
 const UPDATE_EVENT = "mnc://tearoff/update-body";
 const UPDATE_TITLE_EVENT = "mnc://tearoff/update-title";
 const UPDATE_TAGS_EVENT = "mnc://tearoff/update-tags";
+const BEGIN_EDIT_EVENT = "mnc://tearoff/begin-edit";
+const END_EDIT_EVENT = "mnc://tearoff/end-edit";
 const CLOSED_EVENT = "mnc://tearoff/closed";
 const TEAROFF_BUS_CHANNEL = "mnc-tearoff-bus-v1";
 const INSPECTOR_TITLE_FONT_SIZE_PX = 28;
 const TAG_CHIP_DRAG_START_DISTANCE = 4;
+const FOCUS_NODE_EVENT = "mnc:focus-node";
 
 type TearOffBusMessage =
   | { kind: "request-state"; nodeId: string; requesterLabel: string }
@@ -44,6 +48,7 @@ type TearOffBusMessage =
       titleFont?: string;
       tags?: string[];
       allTags?: string[];
+      allNodes?: Array<{ id: string; title: string }>;
       styles?: MncStyle[];
       rules?: MncLegacyRule[];
       styleTagPreviews?: boolean;
@@ -52,6 +57,8 @@ type TearOffBusMessage =
   | { kind: "update-body"; nodeId: string; body: string }
   | { kind: "update-title"; nodeId: string; title: string }
   | { kind: "update-tags"; nodeId: string; tags: string[] }
+  | { kind: "begin-edit"; nodeId: string; field: "title" | "body"; requesterLabel: string }
+  | { kind: "end-edit"; nodeId: string; field: "title" | "body"; requesterLabel: string }
   | { kind: "closed"; nodeId: string; requesterLabel: string };
 
 function normalizeTag(value: string): string | null {
@@ -81,6 +88,7 @@ export function TearOffBodyWindow() {
   const [nodeBg, setNodeBg] = useState<string>("");
   const [tags, setTags] = useState<string[]>([]);
   const [allTags, setAllTags] = useState<string[]>([]);
+  const [allNodes, setAllNodes] = useState<Array<{ id: string; title: string }>>([]);
   const [styles, setStyles] = useState<MncStyle[]>([]);
   const [rules, setRules] = useState<MncLegacyRule[]>([]);
   const [styleTagPreviews, setStyleTagPreviews] = useState(false);
@@ -111,6 +119,7 @@ export function TearOffBodyWindow() {
   const lastSyncedTitleRef = useRef("");
   const lastSyncedTagsRef = useRef<string[]>([]);
   const allTagsRef = useRef<string[]>([]);
+  const allNodesRef = useRef<Array<{ id: string; title: string }>>([]);
   const existsRef = useRef(true);
   const textFontRef = useRef("inherit");
   const titleFontRef = useRef("inherit");
@@ -124,6 +133,8 @@ export function TearOffBodyWindow() {
   const tagInputRef = useRef<HTMLInputElement | null>(null);
   const styleExplanationPopoverRef = useRef<HTMLDivElement | null>(null);
   const tearoffTagDragRef = useRef<typeof tearoffTagDrag>(null);
+  const titleEditSessionActiveRef = useRef(false);
+  const bodyEditSessionActiveRef = useRef(false);
   const pendingTearoffTagDragRef = useRef<{
     fromIndex: number;
     movingIndices: number[];
@@ -138,6 +149,7 @@ export function TearOffBodyWindow() {
   titleFontRef.current = titleFont;
   nodeBgRef.current = nodeBg;
   allTagsRef.current = allTags;
+  allNodesRef.current = allNodes;
   stylesRef.current = styles;
   rulesRef.current = rules;
   styleTagPreviewsRef.current = styleTagPreviews;
@@ -352,6 +364,46 @@ export function TearOffBodyWindow() {
     [addTag, tagInput, tagInputIndex, tagInputOptions]
   );
 
+  const beginEditSession = useCallback(
+    (field: "title" | "body") => {
+      const activeRef = field === "title" ? titleEditSessionActiveRef : bodyEditSessionActiveRef;
+      if (!isHydratedRef.current || activeRef.current) return;
+      activeRef.current = true;
+      void emitTauriEvent<TearOffEditSessionPayload>(BEGIN_EDIT_EVENT, {
+        nodeId,
+        field,
+        requesterLabel: selfLabel
+      });
+      tearOffBusRef.current?.postMessage({
+        kind: "begin-edit",
+        nodeId,
+        field,
+        requesterLabel: selfLabel
+      } satisfies TearOffBusMessage);
+    },
+    [nodeId, selfLabel]
+  );
+
+  const endEditSession = useCallback(
+    (field: "title" | "body") => {
+      const activeRef = field === "title" ? titleEditSessionActiveRef : bodyEditSessionActiveRef;
+      if (!activeRef.current) return;
+      activeRef.current = false;
+      void emitTauriEvent<TearOffEditSessionPayload>(END_EDIT_EVENT, {
+        nodeId,
+        field,
+        requesterLabel: selfLabel
+      });
+      tearOffBusRef.current?.postMessage({
+        kind: "end-edit",
+        nodeId,
+        field,
+        requesterLabel: selfLabel
+      } satisfies TearOffBusMessage);
+    },
+    [nodeId, selfLabel]
+  );
+
   const updateTagInputSuggestPosition = useCallback(() => {
     const input = tagInputRef.current;
     if (!input) {
@@ -409,11 +461,12 @@ export function TearOffBodyWindow() {
         if (field === "title") {
           event.preventDefault();
           setTitleEditing(false);
+          endEditSession("title");
         }
         return;
       }
 
-      const isCommitTrigger = event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key);
+      const isCommitTrigger = event.key === "Enter" || event.key === "Tab" || /[.,;:!?]/.test(event.key);
       if (!isCommitTrigger) return;
 
       if (!nodeTagQuery || nodeTagQuery.field !== field || nodeTagQuery.query.trim().length === 0) {
@@ -428,7 +481,7 @@ export function TearOffBodyWindow() {
         setBody(next);
       }
     },
-    [commitNodeTagFromField, nodeTagQuery]
+    [commitNodeTagFromField, endEditSession, nodeTagQuery]
   );
 
   const commitTearoffTagDrag = useCallback((toIndex?: number): void => {
@@ -547,6 +600,8 @@ export function TearOffBodyWindow() {
     const emitClosed = (): void => {
       if (closeEmittedRef.current) return;
       closeEmittedRef.current = true;
+      endEditSession("title");
+      endEditSession("body");
       void emitTauriEvent<TearOffClosedPayload>(CLOSED_EVENT, {
         nodeId,
         requesterLabel: selfLabel
@@ -573,6 +628,7 @@ export function TearOffBodyWindow() {
         const nextTitleFont = payload.titleFont ?? "inherit";
         const nextTags = Array.isArray(payload.tags) ? payload.tags : lastSyncedTagsRef.current;
         const nextAllTags = Array.isArray(payload.allTags) ? payload.allTags : allTagsRef.current;
+        const nextAllNodes = Array.isArray(payload.allNodes) ? payload.allNodes : allNodesRef.current;
         const nextNodeBg = payload.nodeBg ?? nodeBgRef.current;
         const nextStyles = payload.styles ?? stylesRef.current;
         const nextRules = payload.rules ?? rulesRef.current;
@@ -586,6 +642,7 @@ export function TearOffBodyWindow() {
           nextTextFont === textFontRef.current &&
           nextTitleFont === titleFontRef.current &&
           arraysEqual(nextTags, lastSyncedTagsRef.current) &&
+          JSON.stringify(nextAllNodes) === JSON.stringify(allNodesRef.current) &&
           JSON.stringify(nextStyles) === JSON.stringify(stylesRef.current) &&
           JSON.stringify(nextRules) === JSON.stringify(rulesRef.current) &&
           nextStyleTagPreviews === styleTagPreviewsRef.current
@@ -604,6 +661,7 @@ export function TearOffBodyWindow() {
         setExists(payload.exists);
         setTags(nextTags);
         setAllTags(nextAllTags);
+        setAllNodes(nextAllNodes);
         setStyles(nextStyles);
         setRules(nextRules);
         setStyleTagPreviews(nextStyleTagPreviews);
@@ -628,6 +686,7 @@ export function TearOffBodyWindow() {
         setExists(true);
         setTags(bootstrap.tags ?? []);
         setAllTags(bootstrap.all_tags ?? []);
+        setAllNodes(bootstrap.all_nodes ?? []);
         setStyles(bootstrap.styles ?? []);
         setRules(bootstrap.rules ?? []);
         setStyleTagPreviews(Boolean(bootstrap.style_tag_previews));
@@ -649,6 +708,7 @@ export function TearOffBodyWindow() {
       const nextTitleFont = payload.titleFont ?? "inherit";
       const nextTags = Array.isArray(payload.tags) ? payload.tags : lastSyncedTagsRef.current;
       const nextAllTags = Array.isArray(payload.allTags) ? payload.allTags : allTagsRef.current;
+      const nextAllNodes = Array.isArray(payload.allNodes) ? payload.allNodes : allNodesRef.current;
       const nextNodeBg = payload.nodeBg ?? nodeBgRef.current;
       const nextStyles = payload.styles ?? stylesRef.current;
       const nextRules = payload.rules ?? rulesRef.current;
@@ -662,6 +722,7 @@ export function TearOffBodyWindow() {
         nextTextFont === textFontRef.current &&
         nextTitleFont === titleFontRef.current &&
         arraysEqual(nextTags, lastSyncedTagsRef.current) &&
+        JSON.stringify(nextAllNodes) === JSON.stringify(allNodesRef.current) &&
         JSON.stringify(nextStyles) === JSON.stringify(stylesRef.current) &&
         JSON.stringify(nextRules) === JSON.stringify(rulesRef.current) &&
         nextStyleTagPreviews === styleTagPreviewsRef.current
@@ -685,6 +746,7 @@ export function TearOffBodyWindow() {
       setNodeBg(nextNodeBg);
       setTags(nextTags);
       setAllTags(nextAllTags);
+      setAllNodes(nextAllNodes);
       setStyles(nextStyles);
       setRules(nextRules);
       setStyleTagPreviews(nextStyleTagPreviews);
@@ -721,7 +783,7 @@ export function TearOffBodyWindow() {
       tearOffBusRef.current?.close();
       tearOffBusRef.current = null;
     };
-  }, [mainLabel, nodeId, selfLabel]);
+  }, [endEditSession, mainLabel, nodeId, selfLabel]);
 
   if (!hasTauriRuntime()) {
     return <main className="tearoff-shell">Tear-off windows require Tauri runtime.</main>;
@@ -748,6 +810,7 @@ export function TearOffBodyWindow() {
             setNodeTagAnchor(tagQuery ? textareaCaretClientRect(element, caret) : null);
             setTitle(next);
             if (!isHydratedRef.current) return;
+            beginEditSession("title");
             lastSyncedTitleRef.current = next;
             void emitTauriEvent<TearOffTitleUpdatePayload>(UPDATE_TITLE_EVENT, { nodeId, title: next });
             tearOffBusRef.current?.postMessage({ kind: "update-title", nodeId, title: next } satisfies TearOffBusMessage);
@@ -764,6 +827,7 @@ export function TearOffBodyWindow() {
               lastSyncedTitleRef.current = trimmed;
               void emitTauriEvent<TearOffTitleUpdatePayload>(UPDATE_TITLE_EVENT, { nodeId, title: trimmed });
               tearOffBusRef.current?.postMessage({ kind: "update-title", nodeId, title: trimmed } satisfies TearOffBusMessage);
+              endEditSession("title");
               return;
             }
             if (event.key === "Tab" && !event.shiftKey) {
@@ -786,6 +850,7 @@ export function TearOffBodyWindow() {
             lastSyncedTitleRef.current = trimmed;
             void emitTauriEvent<TearOffTitleUpdatePayload>(UPDATE_TITLE_EVENT, { nodeId, title: trimmed });
             tearOffBusRef.current?.postMessage({ kind: "update-title", nodeId, title: trimmed } satisfies TearOffBusMessage);
+            endEditSession("title");
           }}
           titleStyle={{
             fontFamily: titleFont,
@@ -800,6 +865,10 @@ export function TearOffBodyWindow() {
             textAlign: "left"
           }}
           body={body}
+          wikiLinkNodes={allNodes}
+          onNavigateWikiLink={(targetId) => {
+            window.dispatchEvent(new CustomEvent(FOCUS_NODE_EVENT, { detail: { nodeId: targetId } }));
+          }}
           bodyEditorRef={bodyEditorRef}
           bodyTestId={`node-body-tearoff-editor-${nodeId}`}
           bodyClassName="node-body-popover-editor body-area"
@@ -809,6 +878,7 @@ export function TearOffBodyWindow() {
             setNodeTagAnchor(tagQuery ? bodyEditorRef.current?.getCursorClientRect(caret) ?? null : null);
             setBody(next);
             if (!isHydratedRef.current) return;
+            beginEditSession("body");
             lastSyncedBodyRef.current = next;
             void emitTauriEvent<TearOffBodyUpdatePayload>(UPDATE_EVENT, {
               nodeId,
@@ -825,8 +895,21 @@ export function TearOffBodyWindow() {
           }}
           onBodyBlur={(currentText) => {
             const next = nodeTagQuery?.field === "body" ? commitNodeTagFromField("body", currentText) : currentText;
+            const trimmed = next.trim();
             setNodeTagAnchor(null);
-            setBody(next.trim());
+            setBody(trimmed);
+            if (!isHydratedRef.current) return;
+            lastSyncedBodyRef.current = trimmed;
+            void emitTauriEvent<TearOffBodyUpdatePayload>(UPDATE_EVENT, {
+              nodeId,
+              body: trimmed
+            });
+            tearOffBusRef.current?.postMessage({
+              kind: "update-body",
+              nodeId,
+              body: trimmed
+            } satisfies TearOffBusMessage);
+            endEditSession("body");
           }}
           bodyStyle={{ fontFamily: textFont }}
           overlay={
@@ -1029,7 +1112,7 @@ export function TearOffBodyWindow() {
                       }
                       return;
                     }
-                    if (event.key === "Enter" || event.key === "Tab" || event.key === " ") {
+                    if (event.key === "Enter" || event.key === "Tab") {
                       event.preventDefault();
                       commitTagInput();
                     }

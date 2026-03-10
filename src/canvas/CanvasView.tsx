@@ -14,7 +14,9 @@ import { applyTagCommit, applyTagCommitWithCursor, findTagQuery, matchingTags, t
 import { effectiveNodeTags } from "../domain/tags";
 import { clampStyleExplanationAnchor, computeStyleExplanationAnchor, resolveNodeStyleExplanation } from "../domain/styleExplanation";
 import { chipThemeForNodeFill } from "../domain/chipTheme";
-import { edgeAnchor, edgeBezierPath, edgeScreenBezier, worldToScreen, zoomViewportAtPoint } from "./geometry";
+import { buildBodyLinkEdgeIdSet, buildBodyLinkEdges } from "../domain/bodyLinks";
+import { buildTitleToNodeIds, commitWikiLink, extractWikiLinkTokens, findWikiLinkQuery, matchingNodeTitles, type WikiLinkQuery } from "../domain/wikiLinks";
+import { edgeAnchor, edgeBezierPath, edgeScreenBezier, edgeSelfLoopBezier, worldToScreen, zoomViewportAtPoint } from "./geometry";
 import { buildNodeBodyPreview } from "./nodeBodyPreview";
 import { MarkdownBodyEditor, type MarkdownBodyEditorHandle } from "../components/MarkdownBodyEditor";
 import { textareaCaretClientRect, type CaretClientRect } from "../domain/caret";
@@ -26,6 +28,7 @@ import {
   moveTearOffWindowToClientPoint,
   openBodyTearOffWindow,
   type TearOffBodyUpdatePayload,
+  type TearOffEditSessionPayload,
   type TearOffTagsUpdatePayload,
   type TearOffTitleUpdatePayload,
   type TearOffCommitTagPayload,
@@ -58,6 +61,7 @@ interface LassoState {
   startY: number;
   currentX: number;
   currentY: number;
+  mode: "contain" | "intersect";
 }
 
 interface ResizeState {
@@ -71,6 +75,9 @@ interface ResizeState {
 interface EdgeRender {
   id: string;
   edge: MncEdge;
+  isBodyLink: boolean;
+  laneOffset: number;
+  testId: string;
 }
 
 interface NodeTagPopoverState {
@@ -148,6 +155,7 @@ type TearOffBusMessage =
       titleFont?: string;
       tags?: string[];
       allTags?: string[];
+      allNodes?: Array<{ id: string; title: string }>;
       styles?: MncStyle[];
       rules?: MncLegacyRule[];
       styleTagPreviews?: boolean;
@@ -156,6 +164,8 @@ type TearOffBusMessage =
   | { kind: "update-body"; nodeId: string; body: string }
   | { kind: "update-title"; nodeId: string; title: string }
   | { kind: "update-tags"; nodeId: string; tags: string[] }
+  | { kind: "begin-edit"; nodeId: string; field: "title" | "body"; requesterLabel: string }
+  | { kind: "end-edit"; nodeId: string; field: "title" | "body"; requesterLabel: string }
   | { kind: "closed"; nodeId: string; requesterLabel: string };
 
 const AUTO_SIZE_MAX_WIDTH = 480;
@@ -166,13 +176,26 @@ const TEAROFF_STATE_EVENT = "mnc://tearoff/state";
 const TEAROFF_UPDATE_EVENT = "mnc://tearoff/update-body";
 const TEAROFF_UPDATE_TITLE_EVENT = "mnc://tearoff/update-title";
 const TEAROFF_UPDATE_TAGS_EVENT = "mnc://tearoff/update-tags";
+const TEAROFF_BEGIN_EDIT_EVENT = "mnc://tearoff/begin-edit";
+const TEAROFF_END_EDIT_EVENT = "mnc://tearoff/end-edit";
 const TEAROFF_COMMIT_TAG_EVENT = "mnc://tearoff/commit-tag";
 const TEAROFF_CLOSED_EVENT = "mnc://tearoff/closed";
 const TEAROFF_BUS_CHANNEL = "mnc-tearoff-bus-v1";
 const BODY_DEBUG_STORAGE_KEY = "mnc:body-editor-debug";
 const TAG_CHIP_DRAG_START_DISTANCE = 4;
 const TAG_SELECTION_SURFACE_EVENT = "mnc:tag-selection-surface";
+const FOCUS_NODE_EVENT = "mnc:focus-node";
 type CanvasTagSelectionSurface = "node" | "popover";
+
+function isUndoShortcut(event: KeyboardEvent<HTMLElement>): boolean {
+  const key = event.key.toLowerCase();
+  return key === "z" && !event.shiftKey && (event.metaKey || event.ctrlKey);
+}
+
+function isRedoShortcut(event: KeyboardEvent<HTMLElement>): boolean {
+  const key = event.key.toLowerCase();
+  return (key === "z" && event.shiftKey && (event.metaKey || event.ctrlKey)) || (key === "y" && event.ctrlKey && !event.metaKey);
+}
 
 function appendBodyDebug(event: string, payload?: Record<string, unknown>): void {
   const line = `${new Date().toISOString()} ${event}${payload ? ` ${JSON.stringify(payload)}` : ""}`;
@@ -200,6 +223,13 @@ function intersects(
   return !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom);
 }
 
+function containsRect(
+  outer: { left: number; right: number; top: number; bottom: number },
+  inner: { left: number; right: number; top: number; bottom: number }
+): boolean {
+  return outer.left <= inner.left && outer.right >= inner.right && outer.top <= inner.top && outer.bottom >= inner.bottom;
+}
+
 function nodeRect(node: MncNode): { left: number; right: number; top: number; bottom: number } {
   return {
     left: node.x,
@@ -209,31 +239,93 @@ function nodeRect(node: MncNode): { left: number; right: number; top: number; bo
   };
 }
 
-function expandMovingIdsForMagnetics(baseIds: string[], nodes: MncNode[], magneticIds: Set<string>): string[] {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const moving = new Set(baseIds);
-  const queue: string[] = [];
+function overlapArea(
+  a: { left: number; right: number; top: number; bottom: number },
+  b: { left: number; right: number; top: number; bottom: number }
+): number {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (width <= 0 || height <= 0) return 0;
+  return width * height;
+}
 
-  for (const id of baseIds) {
-    if (magneticIds.has(id)) {
-      queue.push(id);
-    }
+function distanceBetweenNodeCenters(a: MncNode, b: MncNode): number {
+  const ax = a.x + a.width / 2;
+  const ay = a.y + a.height / 2;
+  const bx = b.x + b.width / 2;
+  const by = b.y + b.height / 2;
+  return Math.hypot(ax - bx, ay - by);
+}
+
+function chooseOwningMagnetId(
+  node: MncNode,
+  nodesById: Map<string, MncNode>,
+  magneticIds: Set<string>,
+  previousOwnerId?: string
+): string | null {
+  const rect = nodeRect(node);
+  const intersectingMagnets = [...magneticIds]
+    .filter((magnetId) => magnetId !== node.id)
+    .map((magnetId) => nodesById.get(magnetId))
+    .filter((magnet): magnet is MncNode => Boolean(magnet))
+    .filter((magnet) => intersects(rect, nodeRect(magnet)));
+
+  if (intersectingMagnets.length === 0) return null;
+  if (previousOwnerId && intersectingMagnets.some((magnet) => magnet.id === previousOwnerId)) {
+    return previousOwnerId;
   }
 
-  while (queue.length > 0) {
-    const magneticId = queue.shift();
-    if (!magneticId) continue;
-    const magneticNode = byId.get(magneticId);
-    if (!magneticNode) continue;
-    const magneticRect = nodeRect(magneticNode);
+  intersectingMagnets.sort((left, right) => {
+    const areaDelta = overlapArea(nodeRect(right), rect) - overlapArea(nodeRect(left), rect);
+    if (areaDelta !== 0) return areaDelta;
+    const distanceDelta = distanceBetweenNodeCenters(left, node) - distanceBetweenNodeCenters(right, node);
+    if (distanceDelta !== 0) return distanceDelta;
+    return left.id.localeCompare(right.id);
+  });
+  return intersectingMagnets[0]?.id ?? null;
+}
 
-    for (const candidate of nodes) {
-      if (moving.has(candidate.id)) continue;
-      if (!intersects(magneticRect, nodeRect(candidate))) continue;
-      moving.add(candidate.id);
-      if (magneticIds.has(candidate.id)) {
-        queue.push(candidate.id);
-      }
+function sameMagnetOwnership(a: Record<string, string>, b: Record<string, string>): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => a[key] === b[key]);
+}
+
+function computeMagneticOwnership(
+  nodes: MncNode[],
+  magneticIds: Set<string>,
+  previousOwnership: Record<string, string> = {}
+): Record<string, string> {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const next: Record<string, string> = {};
+  for (const node of nodes) {
+    if (magneticIds.has(node.id)) continue;
+    const ownerId = chooseOwningMagnetId(node, byId, magneticIds, previousOwnership[node.id]);
+    if (ownerId) {
+      next[node.id] = ownerId;
+    }
+  }
+  return next;
+}
+
+function expandMovingIdsForMagnetics(
+  baseIds: string[],
+  nodes: MncNode[],
+  magneticIds: Set<string>,
+  attachedMagnetByNodeId: Record<string, string>
+): string[] {
+  const moving = new Set(baseIds);
+  const movingMagnetIds = baseIds.filter((id) => magneticIds.has(id));
+  if (movingMagnetIds.length === 0) {
+    return nodes.filter((node) => moving.has(node.id)).map((node) => node.id);
+  }
+
+  for (const node of nodes) {
+    if (moving.has(node.id) || magneticIds.has(node.id)) continue;
+    const ownerId = attachedMagnetByNodeId[node.id];
+    if (ownerId && movingMagnetIds.includes(ownerId)) {
+      moving.add(node.id);
     }
   }
 
@@ -393,9 +485,8 @@ function parseBooleanStyle(value: string | undefined): boolean {
   return normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on";
 }
 
-function nodeIsMagnetic(node: MncNode, styleProps: Record<string, string>): boolean {
-  if (parseBooleanStyle(styleProps.magnetic ?? styleProps.magnet)) return true;
-  return Boolean(node.magnet);
+function nodeIsMagnetic(_node: MncNode, styleProps: Record<string, string>): boolean {
+  return parseBooleanStyle(styleProps.magnetic ?? styleProps.magnet);
 }
 
 function nodeCornerRadius(node: MncNode, styleProps: Record<string, string>): number {
@@ -411,6 +502,54 @@ function nodeContentInset(cornerRadius: number): number {
 function normalizeTextAlign(value: string | undefined): "left" | "center" | "right" {
   if (value === "center" || value === "right") return value;
   return "left";
+}
+
+function renderBodyPreviewWithWikiLinks(
+  preview: string,
+  wikiLinkNodes: Array<{ id: string; title: string }>,
+  onFollow: (targetId: string) => void
+): Array<string | JSX.Element> {
+  const titleToIds = buildTitleToNodeIds(wikiLinkNodes);
+  const tokens = extractWikiLinkTokens(preview, titleToIds);
+  if (tokens.length === 0) return [preview];
+  const parts: Array<string | JSX.Element> = [];
+  let cursor = 0;
+  for (const token of tokens) {
+    if (token.start > cursor) {
+      parts.push(preview.slice(cursor, token.start));
+    }
+    if (token.targetId) {
+      parts.push(
+        <button
+          key={`${token.start}-${token.end}-${token.targetId}`}
+          type="button"
+          className="canvas-node-body-link canvas-node-body-link-resolved"
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onFollow(token.targetId!);
+          }}
+        >
+          {token.displayText}
+        </button>
+      );
+    } else {
+      parts.push(
+        <span key={`${token.start}-${token.end}-unresolved`} className="canvas-node-body-link canvas-node-body-link-unresolved">
+          {token.displayText}
+        </span>
+      );
+    }
+    cursor = token.end;
+  }
+  if (cursor < preview.length) {
+    parts.push(preview.slice(cursor));
+  }
+  return parts;
 }
 
 function isPopoverChipRemoveTarget(target: EventTarget | null): boolean {
@@ -463,7 +602,39 @@ function tagChipLabel(tag: string, resolvedStyleByTag: Map<string, Record<string
 }
 
 function edgeId(edge: MncEdge): string {
-  return `${edge.source}|${edge.directed ? ">" : "-"}|${edge.target}|${edge.type ?? ""}`;
+  return `${edge.source}->${edge.target}${edge.directed ? "!" : ""}`;
+}
+
+function assignDirectionalLaneOffsets(
+  renders: Array<{ isBodyLink: boolean; id: string }>,
+  baseOffset: number,
+  output: Map<string, number>
+): void {
+  const ordered = [...renders].sort((left, right) => Number(left.isBodyLink) - Number(right.isBodyLink));
+  ordered.forEach((render, index) => {
+    const extra = index === 0 ? 0 : Math.ceil(index / 2) * 8 * (index % 2 === 1 ? 1 : -1);
+    output.set(render.id, baseOffset + extra);
+  });
+}
+
+function assignSharedLaneOffsets(
+  renders: Array<{ isBodyLink: boolean; id: string }>,
+  output: Map<string, number>
+): void {
+  const ordered = [...renders].sort((left, right) => Number(left.isBodyLink) - Number(right.isBodyLink));
+  if (ordered.length === 1) {
+    output.set(ordered[0].id, 0);
+    return;
+  }
+  ordered.forEach((render, index) => {
+    if (index === 0) {
+      output.set(render.id, 0);
+      return;
+    }
+    const magnitude = Math.ceil(index / 2) * 10;
+    const sign = index % 2 === 1 ? 1 : -1;
+    output.set(render.id, magnitude * sign);
+  });
 }
 
 function nodeLinkHandleStyle(
@@ -604,8 +775,17 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const selectSingle = useAppStore((state) => state.selectSingle);
   const toggleSelected = useAppStore((state) => state.toggleSelected);
   const setSelection = useAppStore((state) => state.setSelection);
+  const selectSingleAsNavigation = useAppStore((state) => state.selectSingleAsNavigation);
   const updateNodePositions = useAppStore((state) => state.updateNodePositions);
   const updateNodeSize = useAppStore((state) => state.updateNodeSize);
+  const beginHistoryTransaction = useAppStore((state) => state.beginHistoryTransaction);
+  const endHistoryTransaction = useAppStore((state) => state.endHistoryTransaction);
+  const undo = useAppStore((state) => state.undo);
+  const redo = useAppStore((state) => state.redo);
+  const setFocusedNode = useAppStore((state) => state.setFocusedNode);
+  const navigateToNode = useAppStore((state) => state.navigateToNode);
+  const pendingNavigationNodeId = useAppStore((state) => state.pendingNavigationNodeId);
+  const consumePendingNavigationNode = useAppStore((state) => state.consumePendingNavigationNode);
   const createNode = useAppStore((state) => state.createNode);
   const setNodeTitle = useAppStore((state) => state.setNodeTitle);
   const setNodeTitleWithLayout = useAppStore((state) => state.setNodeTitleWithLayout);
@@ -629,6 +809,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const styleTagPreviews = Boolean(doc.documentState?.styleTagPreviews);
   const showMultipleEmoji = Boolean(doc.documentState?.showMultipleEmoji);
   const showLineBreaksInTextPreview = Boolean(doc.documentState?.showLineBreaksInTextPreview);
+  const alwaysShowBodyLinks = Boolean(doc.documentState?.alwaysShowBodyLinks);
 
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [panState, setPanState] = useState<PanState | null>(null);
@@ -645,9 +826,12 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const [inlineTagAnchor, setInlineTagAnchor] = useState<InlineTagAnchor | null>(null);
   const [bodyInlineTagState, setBodyInlineTagState] = useState<{ nodeId: string; query: TagQuery; anchor: CaretClientRect } | null>(null);
   const [bodyInlineTagIndex, setBodyInlineTagIndex] = useState(0);
+  const [bodyWikiLinkState, setBodyWikiLinkState] = useState<{ nodeId: string; query: WikiLinkQuery; anchor: CaretClientRect } | null>(null);
+  const [bodyWikiLinkIndex, setBodyWikiLinkIndex] = useState(0);
   const [selectedNodeTagChips, setSelectedNodeTagChips] = useState<Array<{ nodeId: string; tag: string }>>([]);
   const [selectedPopoverTagChips, setSelectedPopoverTagChips] = useState<Array<{ nodeId: string; tag: string }>>([]);
   const [activeTagSelectionSurface, setActiveTagSelectionSurface] = useState<CanvasTagSelectionSurface | null>(null);
+  const [attachedMagnetByNodeId, setAttachedMagnetByNodeId] = useState<Record<string, string>>({});
   const [draggingTagChip, setDraggingTagChip] = useState<{
     nodeId: string;
     fromIndex: number;
@@ -694,6 +878,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         nodeBg: string;
         tagsKey: string;
         allTagsKey: string;
+        allNodesKey: string;
         stylesKey: string;
         rulesKey: string;
         styleTagPreviews: boolean;
@@ -713,7 +898,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   const popoverPendingDropRef = useRef<{ clientX?: number; clientY?: number } | null>(null);
   const lastInlineEnterRef = useRef<{ nodeId: string; at: number; x: number; y: number; height: number } | null>(null);
   const inlineAutoSizeRef = useRef<Record<string, InlineAutoSizeState>>({});
+  const inlineTitleHistoryNodeRef = useRef<string | null>(null);
+  const bodyEditorHistoryNodeRef = useRef<string | null>(null);
+  const dragHistoryActiveRef = useRef(false);
+  const resizeHistoryActiveRef = useRef(false);
+  const nativeTearOffEditSessionsRef = useRef<Set<string>>(new Set());
   const styleExplanationPopoverRef = useRef<HTMLDivElement | null>(null);
+  const bodyWikiLinkPopoverRef = useRef<HTMLDivElement | null>(null);
+  const suppressNextBodyWikiLinkQueryNodeIdRef = useRef<string | null>(null);
   const activeSelectedTagChips = useMemo(
     () =>
       activeTagSelectionSurface === "popover"
@@ -722,6 +914,56 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
           ? selectedNodeTagChips
           : [],
     [activeTagSelectionSurface, selectedNodeTagChips, selectedPopoverTagChips]
+  );
+
+  const handleDocumentUndoCapture = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-native-undo='true']")) return;
+      if (isUndoShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        undo();
+        return;
+      }
+      if (isRedoShortcut(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        redo();
+      }
+    },
+    [redo, undo]
+  );
+
+  const beginNativeTearOffHistorySession = useCallback(
+    ({ nodeId, field, requesterLabel }: TearOffEditSessionPayload): void => {
+      const key = `${requesterLabel}:${nodeId}:${field}`;
+      if (nativeTearOffEditSessionsRef.current.has(key)) return;
+      nativeTearOffEditSessionsRef.current.add(key);
+      beginHistoryTransaction();
+    },
+    [beginHistoryTransaction]
+  );
+
+  const endNativeTearOffHistorySession = useCallback(
+    ({ nodeId, field, requesterLabel }: TearOffEditSessionPayload): void => {
+      const key = `${requesterLabel}:${nodeId}:${field}`;
+      if (!nativeTearOffEditSessionsRef.current.delete(key)) return;
+      endHistoryTransaction();
+    },
+    [endHistoryTransaction]
+  );
+
+  const endNativeTearOffHistorySessionsForRequester = useCallback(
+    (requesterLabel: string): void => {
+      const endedKeys = [...nativeTearOffEditSessionsRef.current].filter((key) => key.startsWith(`${requesterLabel}:`));
+      if (endedKeys.length === 0) return;
+      for (const key of endedKeys) {
+        nativeTearOffEditSessionsRef.current.delete(key);
+        endHistoryTransaction();
+      }
+    },
+    [endHistoryTransaction]
   );
 
   const renderedNodes = useMemo(() => {
@@ -738,7 +980,48 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     );
   }, [doc.nodes, dragState]);
   const nodeById = useMemo(() => new Map(renderedNodes.map((node) => [node.id, node])), [renderedNodes]);
+  const derivedBodyEdges = useMemo(() => buildBodyLinkEdges(doc), [doc]);
+  const bodyLinkEdgeIds = useMemo(() => buildBodyLinkEdgeIdSet(doc), [doc]);
+  const centerNodeInCanvas = useCallback(
+    (nodeId: string) => {
+      const node = nodeById.get(nodeId);
+      if (!node) return;
+      const rootRect = rootRef.current?.getBoundingClientRect();
+      if (!rootRect) return;
+      setViewport({
+        x: rootRect.width / 2 - (node.x + node.width / 2) * viewport.scale,
+        y: rootRect.height / 2 - (node.y + node.height / 2) * viewport.scale
+      });
+    },
+    [nodeById, setViewport, viewport.scale]
+  );
+  const focusNodeInCanvas = useCallback(
+    (nodeId: string, recordHistory = false) => {
+      if (recordHistory) {
+        navigateToNode(nodeId);
+        return;
+      }
+      selectSingle(nodeId);
+      setFocusedNode(nodeId);
+      centerNodeInCanvas(nodeId);
+    },
+    [centerNodeInCanvas, navigateToNode, selectSingle, setFocusedNode]
+  );
   const sourceNode = linkModeSource ? nodeById.get(linkModeSource) ?? null : null;
+  useEffect(() => {
+    const onFocusNode = (event: Event) => {
+      const custom = event as CustomEvent<{ nodeId?: string }>;
+      if (!custom.detail?.nodeId) return;
+      focusNodeInCanvas(custom.detail.nodeId, true);
+    };
+    window.addEventListener(FOCUS_NODE_EVENT, onFocusNode as EventListener);
+    return () => window.removeEventListener(FOCUS_NODE_EVENT, onFocusNode as EventListener);
+  }, [focusNodeInCanvas]);
+  useEffect(() => {
+    if (!pendingNavigationNodeId) return;
+    centerNodeInCanvas(pendingNavigationNodeId);
+    consumePendingNavigationNode();
+  }, [centerNodeInCanvas, consumePendingNavigationNode, pendingNavigationNodeId]);
   const tempEdgeSourcePoint = useMemo(() => {
     if (!sourceNode || !pointerWorld) return null;
     if (linkStartsFromHandle) {
@@ -766,6 +1049,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     if (!inlineTagQuery) return [];
     return matchingTags(allKnownTags, inlineTagQuery.query);
   }, [allKnownTags, inlineTagQuery]);
+  const wikiLinkNodes = useMemo(() => doc.nodes.map((node) => ({ id: node.id, title: node.title })), [doc.nodes]);
   const inlineTagCreateTag = useMemo(() => {
     const normalized = normalizeNodeTag(inlineTagQuery?.query ?? "");
     if (!normalized) return null;
@@ -794,6 +1078,13 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     options.push(...bodyInlineTagSuggestions);
     return options;
   }, [bodyInlineTagCreateTag, bodyInlineTagSuggestions]);
+  const bodyWikiLinkSuggestions = useMemo(() => {
+    if (!bodyWikiLinkState) return [];
+    return matchingNodeTitles(
+      wikiLinkNodes.filter((node) => node.id !== bodyWikiLinkState.nodeId),
+      bodyWikiLinkState.query.query
+    );
+  }, [bodyWikiLinkState, wikiLinkNodes]);
   const nodeTagPopoverNode = useMemo(() => {
     const nodeId = nodeTagPopover?.nodeId ?? bodyEditorNodeId;
     if (!nodeId) return null;
@@ -855,6 +1146,41 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     },
     [addTagToNode, bodyInlineTagIndex, bodyInlineTagOptions, bodyInlineTagState, nodeById, setNodeBody]
   );
+  const createLinkedNodeNear = useCallback(
+    (sourceNodeId: string, title: string): string | null => {
+      const source = nodeById.get(sourceNodeId);
+      if (!source) return null;
+      const trimmed = title.trim();
+      if (!trimmed) return null;
+      const createdId = createNode(source.x + source.width + 80, source.y + 36);
+      if (!createdId) return null;
+      setNodeTitle(createdId, trimmed);
+      selectSingle(source.id);
+      return createdId;
+    },
+    [createNode, nodeById, selectSingle, setNodeTitle]
+  );
+  const commitBodyWikiLink = useCallback(
+    (optionIndex?: number): boolean => {
+      if (!bodyWikiLinkState) return false;
+      const node = nodeById.get(bodyWikiLinkState.nodeId);
+      if (!node) return false;
+      const selected = bodyWikiLinkSuggestions[optionIndex ?? bodyWikiLinkIndex];
+      const title = (selected?.title ?? bodyWikiLinkState.query.query).trim();
+      if (!title) return false;
+      if (!selected) {
+        createLinkedNodeNear(node.id, title);
+      }
+      const next = commitWikiLink(node.body, bodyWikiLinkState.query, title);
+      suppressNextBodyWikiLinkQueryNodeIdRef.current = node.id;
+      setNodeBody(node.id, next.text);
+      window.requestAnimationFrame(() => bodyEditorRef.current?.setCursor(Math.min(next.cursor, next.text.length)));
+      setBodyWikiLinkState(null);
+      setBodyWikiLinkIndex(0);
+      return true;
+    },
+    [bodyWikiLinkIndex, bodyWikiLinkState, bodyWikiLinkSuggestions, createLinkedNodeNear, nodeById, setNodeBody]
+  );
 
   useEffect(() => {
     if (inlineTagOptions.length === 0) {
@@ -871,6 +1197,13 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       setBodyInlineTagIndex(0);
     }
   }, [bodyInlineTagIndex, bodyInlineTagOptions.length]);
+  useEffect(() => {
+    if (bodyWikiLinkSuggestions.length === 0) {
+      setBodyWikiLinkIndex(0);
+    } else if (bodyWikiLinkIndex >= bodyWikiLinkSuggestions.length) {
+      setBodyWikiLinkIndex(0);
+    }
+  }, [bodyWikiLinkIndex, bodyWikiLinkSuggestions.length]);
   const bodyEditorNode = useMemo(
     () => (bodyEditorNodeId ? nodeById.get(bodyEditorNodeId) ?? null : null),
     [bodyEditorNodeId, nodeById]
@@ -882,6 +1215,17 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       setBodyInlineTagIndex(0);
     }
   }, [bodyEditorNodeId, bodyInlineTagState]);
+  useEffect(() => {
+    if (!bodyWikiLinkState) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (target && bodyWikiLinkPopoverRef.current?.contains(target)) return;
+      setBodyWikiLinkState(null);
+      setBodyWikiLinkIndex(0);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [bodyWikiLinkState]);
   const nativeTornOffNodeIds = useMemo(
     () => new Set(nativeTearOffWindows.map((entry) => entry.nodeId)),
     [nativeTearOffWindows]
@@ -1023,7 +1367,16 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         setNodeTags(payload.nodeId, payload.tags);
         return;
       }
+      if (payload.kind === "begin-edit") {
+        beginNativeTearOffHistorySession(payload);
+        return;
+      }
+      if (payload.kind === "end-edit") {
+        endNativeTearOffHistorySession(payload);
+        return;
+      }
       if (payload.kind === "closed") {
+        endNativeTearOffHistorySessionsForRequester(payload.requesterLabel);
         setNativeTearOffWindows((current) => current.filter((entry) => entry.label !== payload.requesterLabel));
       }
     };
@@ -1033,7 +1386,19 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         tearOffBusRef.current = null;
       }
     };
-  }, [allKnownTags, doc.rules, doc.styles, resolvedStyleByNodeId, setNodeBody, setNodeTags, setNodeTitle, styleTagPreviews]);
+  }, [
+    allKnownTags,
+    beginNativeTearOffHistorySession,
+    doc.rules,
+    doc.styles,
+    endNativeTearOffHistorySession,
+    endNativeTearOffHistorySessionsForRequester,
+    resolvedStyleByNodeId,
+    setNodeBody,
+    setNodeTags,
+    setNodeTitle,
+    styleTagPreviews
+  ]);
 
   useEffect(() => {
     if (!hasTauriRuntime()) return;
@@ -1041,6 +1406,8 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     let unlistenUpdate: (() => void) | null = null;
     let unlistenUpdateTitle: (() => void) | null = null;
     let unlistenUpdateTags: (() => void) | null = null;
+    let unlistenBeginEdit: (() => void) | null = null;
+    let unlistenEndEdit: (() => void) | null = null;
     let unlistenCommitTag: (() => void) | null = null;
     let unlistenClosed: (() => void) | null = null;
     let disposed = false;
@@ -1110,6 +1477,20 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       unlistenUpdateTags = fn;
     });
 
+    void listenTauriEvent<TearOffEditSessionPayload>(TEAROFF_BEGIN_EDIT_EVENT, (payload) => {
+      if (disposed) return;
+      beginNativeTearOffHistorySession(payload);
+    }).then((fn) => {
+      unlistenBeginEdit = fn;
+    });
+
+    void listenTauriEvent<TearOffEditSessionPayload>(TEAROFF_END_EDIT_EVENT, (payload) => {
+      if (disposed) return;
+      endNativeTearOffHistorySession(payload);
+    }).then((fn) => {
+      unlistenEndEdit = fn;
+    });
+
     void listenTauriEvent<TearOffCommitTagPayload>(TEAROFF_COMMIT_TAG_EVENT, (payload) => {
       if (disposed) return;
       const next = commitBodyTag(payload.nodeId, payload.body, payload.cursor, payload.triggerKey);
@@ -1123,6 +1504,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     void listenTauriEvent<TearOffClosedPayload>(TEAROFF_CLOSED_EVENT, (payload) => {
       if (disposed) return;
       appendBodyDebug("tearoff.native.closed.event", payload as unknown as Record<string, unknown>);
+      endNativeTearOffHistorySessionsForRequester(payload.requesterLabel);
       setNativeTearOffWindows((current) => current.filter((entry) => entry.label !== payload.requesterLabel));
     }).then((fn) => {
       unlistenClosed = fn;
@@ -1134,10 +1516,22 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       unlistenUpdate?.();
       unlistenUpdateTitle?.();
       unlistenUpdateTags?.();
+      unlistenBeginEdit?.();
+      unlistenEndEdit?.();
       unlistenCommitTag?.();
       unlistenClosed?.();
     };
-  }, [allKnownTags, commitBodyTag, resolvedStyleByNodeId, setNodeBody, setNodeTags, setNodeTitle]);
+  }, [
+    allKnownTags,
+    beginNativeTearOffHistorySession,
+    commitBodyTag,
+    endNativeTearOffHistorySession,
+    endNativeTearOffHistorySessionsForRequester,
+    resolvedStyleByNodeId,
+    setNodeBody,
+    setNodeTags,
+    setNodeTitle
+  ]);
 
   useEffect(() => {
     if (!bodyEditorNodeId) return;
@@ -1422,6 +1816,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         setLinkStartsFromHandle(false);
         setHoverLinkTarget(null);
       }
+      if (dragHistoryActiveRef.current) {
+        dragHistoryActiveRef.current = false;
+        endHistoryTransaction();
+      }
+      if (resizeHistoryActiveRef.current) {
+        resizeHistoryActiveRef.current = false;
+        endHistoryTransaction();
+      }
       setDragState(null);
       setPanState(null);
       setResizeState(null);
@@ -1658,6 +2060,20 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
   }, [bodyEditorNodeId, doc.nodes]);
 
   useEffect(() => {
+    if (editingNodeId == null && inlineTitleHistoryNodeRef.current != null) {
+      inlineTitleHistoryNodeRef.current = null;
+      endHistoryTransaction();
+    }
+  }, [editingNodeId, endHistoryTransaction]);
+
+  useEffect(() => {
+    if (bodyEditorNodeId == null && bodyEditorHistoryNodeRef.current != null) {
+      bodyEditorHistoryNodeRef.current = null;
+      endHistoryTransaction();
+    }
+  }, [bodyEditorNodeId, endHistoryTransaction]);
+
+  useEffect(() => {
     const existing = new Set(doc.nodes.map((node) => node.id));
     setTornOffEditors((current) => current.filter((entry) => existing.has(entry.nodeId)));
     setNativeTearOffWindows((current) => current.filter((entry) => existing.has(entry.nodeId)));
@@ -1673,6 +2089,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       const nodeBg = node ? resolvedStyleByNodeId[node.id]?.bg ?? "" : "";
       const tagsKey = tags.join("\u0000");
       const allTagsKey = allKnownTags.join("\u0000");
+      const allNodesKey = wikiLinkNodes.map((node) => `${node.id}\u0001${node.title}`).join("\u0000");
       const stylesKey = JSON.stringify(doc.styles ?? []);
       const rulesKey = JSON.stringify(doc.rules ?? []);
       const payload = {
@@ -1685,6 +2102,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         titleFont,
         tags,
         allTags: allKnownTags,
+        allNodes: wikiLinkNodes,
         styles: doc.styles ?? [],
         rules: doc.rules ?? [],
         styleTagPreviews,
@@ -1701,6 +2119,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         prev.nodeBg === payload.nodeBg &&
         prev.tagsKey === tagsKey &&
         prev.allTagsKey === allTagsKey &&
+        prev.allNodesKey === allNodesKey &&
         prev.stylesKey === stylesKey &&
         prev.rulesKey === rulesKey &&
         prev.styleTagPreviews === styleTagPreviews
@@ -1716,6 +2135,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         nodeBg: payload.nodeBg,
         tagsKey,
         allTagsKey,
+        allNodesKey,
         stylesKey,
         rulesKey,
         styleTagPreviews
@@ -1726,7 +2146,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         ...payload
       } satisfies TearOffBusMessage);
     }
-  }, [allKnownTags, doc.nodes, doc.rules, doc.styles, nativeTearOffWindows, resolvedStyleByNodeId, styleTagPreviews]);
+  }, [allKnownTags, doc.nodes, doc.rules, doc.styles, nativeTearOffWindows, resolvedStyleByNodeId, styleTagPreviews, wikiLinkNodes]);
 
   useEffect(() => {
     if (!bodyEditorNode || !anchoredBodyEditorMetrics) return;
@@ -1829,6 +2249,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       body: node.body,
       tags: node.tags ?? [],
       allTags: allKnownTags,
+      allNodes: wikiLinkNodes,
       exists: true,
       nodeBg: resolvedStyleByNodeId[node.id]?.bg ?? "",
       textFont,
@@ -1854,7 +2275,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       bodyLength: node.body.length,
       tagCount: (node.tags ?? []).length
     });
-  }, [allKnownTags, doc.rules, doc.styles, resolvedStyleByNodeId, styleTagPreviews]);
+  }, [allKnownTags, doc.rules, doc.styles, resolvedStyleByNodeId, styleTagPreviews, wikiLinkNodes]);
 
   useEffect(() => {
     if (!tearOffGrab) return;
@@ -1898,6 +2319,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
               styleTitleFont(styleProps),
               node.tags ?? [],
               allKnownTags,
+              wikiLinkNodes,
               doc.styles ?? [],
               doc.rules ?? [],
               styleTagPreviews,
@@ -1964,6 +2386,13 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     return ids;
   }, [doc.nodes, resolvedStyleByNodeId]);
 
+  useEffect(() => {
+    setAttachedMagnetByNodeId((current) => {
+      const next = computeMagneticOwnership(doc.nodes, magneticNodeIds, current);
+      return sameMagnetOwnership(current, next) ? current : next;
+    });
+  }, [doc.nodes, magneticNodeIds]);
+
   const visibleMagneticNodes = useMemo(
     () => visibleNodes.filter((node) => magneticNodeIds.has(node.id)),
     [magneticNodeIds, visibleNodes]
@@ -2017,32 +2446,97 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     if (!leadId) return new Set<string>();
     const lead = nodeById.get(leadId);
     if (!lead) return new Set<string>();
+    const leadIsMagnetic = magneticNodeIds.has(leadId);
     const leadRect = nodeRect(lead);
     const shifted = new Set<string>();
     for (const node of renderedNodes) {
       if (draggedNodeIds.has(node.id) || node.id === leadId) continue;
       if (!magneticNodeIds.has(node.id)) continue;
+      if (leadIsMagnetic) continue;
       if (intersects(leadRect, nodeRect(node))) shifted.add(node.id);
     }
     return shifted;
   }, [dragState?.movingIds, draggedNodeIds, isNodeDragActive, magneticNodeIds, nodeById, renderedNodes]);
+  const bodyLinkFocusIds = useMemo(() => {
+    const ids = new Set<string>(selectedIds);
+    if (hoverOverNodeId) ids.add(hoverOverNodeId);
+    if (editingNodeId) ids.add(editingNodeId);
+    if (bodyEditorNodeId) ids.add(bodyEditorNodeId);
+    return ids;
+  }, [bodyEditorNodeId, editingNodeId, hoverOverNodeId, selectedIds]);
+  const selectedNodeIdSet = useMemo(() => new Set<string>(selectedIds), [selectedIds]);
 
   const edgeBuckets = useMemo(() => {
     const back: EdgeRender[] = [];
     const front: EdgeRender[] = [];
-    for (const edge of doc.edges) {
+    const allRenders: Array<{ edge: MncEdge; isBodyLink: boolean; id: string }> = [
+      ...doc.edges.map((edge) => ({ edge, isBodyLink: false, id: edgeId(edge) })),
+      ...derivedBodyEdges.map((edge, index) => ({
+        edge,
+        isBodyLink: true,
+        id: `${edgeId(edge)}|body|${index}`
+      }))
+    ];
+    const pairBuckets = new Map<string, Array<{ edge: MncEdge; isBodyLink: boolean; id: string }>>();
+    for (const render of allRenders) {
+      const pairKey =
+        render.edge.source === render.edge.target
+          ? `self:${render.edge.source}`
+          : [render.edge.source, render.edge.target].sort().join("|");
+      const bucket = pairBuckets.get(pairKey) ?? [];
+      bucket.push(render);
+      pairBuckets.set(pairKey, bucket);
+    }
+    const laneOffsetById = new Map<string, number>();
+    for (const [pairKey, renders] of pairBuckets.entries()) {
+      if (pairKey.startsWith("self:")) {
+        renders.forEach((render, index) => {
+          laneOffsetById.set(render.id, index * 10);
+        });
+        continue;
+      }
+      const forward = renders.filter((render) => render.edge.source < render.edge.target);
+      const reverse = renders.filter((render) => render.edge.source > render.edge.target);
+      if (forward.length > 0 && reverse.length > 0) {
+        assignDirectionalLaneOffsets(forward, 10, laneOffsetById);
+        assignDirectionalLaneOffsets(reverse, -10, laneOffsetById);
+      } else {
+        assignSharedLaneOffsets(renders, laneOffsetById);
+      }
+    }
+    for (const render of allRenders) {
+      const edge = render.edge;
       const source = nodeById.get(edge.source);
       const target = nodeById.get(edge.target);
       if (!source || !target) continue;
-      const render: EdgeRender = { id: edgeId(edge), edge };
-      if (magneticNodeIds.has(source.id) || magneticNodeIds.has(target.id)) {
-        back.push(render);
+      if (
+        !alwaysShowBodyLinks &&
+        render.isBodyLink &&
+        selectedEdgeId !== render.id &&
+        !bodyLinkFocusIds.has(source.id) &&
+        !bodyLinkFocusIds.has(target.id)
+      ) {
+        continue;
+      }
+      const testId =
+        render.isBodyLink && doc.edges.some((candidate) => edgeId(candidate) === edgeId(edge))
+          ? `edge-body-${edge.source}-${edge.target}`
+          : `edge-${edge.source}-${edge.target}`;
+      const renderEdge: EdgeRender = {
+        id: render.id,
+        edge,
+        isBodyLink: render.isBodyLink,
+        laneOffset: laneOffsetById.get(render.id) ?? 0,
+        testId
+      };
+      if (!render.isBodyLink && (magneticNodeIds.has(source.id) || magneticNodeIds.has(target.id))) {
+        back.push(renderEdge);
       } else {
-        front.push(render);
+        front.push(renderEdge);
       }
     }
     return { back, front };
-  }, [doc.edges, magneticNodeIds, nodeById]);
+  }, [alwaysShowBodyLinks, bodyLinkFocusIds, derivedBodyEdges, doc.edges, magneticNodeIds, nodeById, selectedEdgeId]);
 
   const toWorld = (clientX: number, clientY: number): { x: number; y: number } => {
     const rect = rootRef.current?.getBoundingClientRect();
@@ -2080,8 +2574,12 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       setEditingNodeId(null);
       setAutoLayoutEditingNodeId(null);
       setInlineTagQuery(null);
+      if (inlineTitleHistoryNodeRef.current === node.id) {
+        inlineTitleHistoryNodeRef.current = null;
+        endHistoryTransaction();
+      }
     },
-    [autoLayoutEditingNodeId, resolvedStyleByNodeId, setNodeTitle, setNodeTitleWithLayout]
+    [autoLayoutEditingNodeId, endHistoryTransaction, resolvedStyleByNodeId, setNodeTitle, setNodeTitleWithLayout]
   );
 
   const commitCanvasTagDrag = useCallback((toIndex?: number): void => {
@@ -2173,7 +2671,13 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     if (isCanvasLikeTarget) {
       clearTextSelection();
       const local = toLocal(event.clientX, event.clientY);
-      setLassoState({ startX: local.x, startY: local.y, currentX: local.x, currentY: local.y });
+      setLassoState({
+        startX: local.x,
+        startY: local.y,
+        currentX: local.x,
+        currentY: local.y,
+        mode: event.altKey ? "intersect" : "contain"
+      });
       if (!event.shiftKey) {
         clearSelection();
       }
@@ -2188,6 +2692,16 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     }
     clearCanvasTagChipSelections();
     selectEdge(id);
+  };
+
+  const onEdgeDoubleClick = (event: MouseEvent<SVGPathElement>, edge: MncEdge): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!edge.directed) return;
+    clearCanvasTagChipSelections();
+    setNodeTagPopover(null);
+    setBodyEditorNodeId(null);
+    focusNodeInCanvas(edge.target, true);
   };
 
   const onCanvasDoubleClick = (event: MouseEvent<HTMLDivElement>): void => {
@@ -2233,11 +2747,19 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     if (resizeState) {
       if ((event.buttons & 1) === 0) {
         setResizeState(null);
+        if (resizeHistoryActiveRef.current) {
+          resizeHistoryActiveRef.current = false;
+          endHistoryTransaction();
+        }
         return;
       }
       const resizedNode = doc.nodes.find((entry) => entry.id === resizeState.id);
       if (!resizedNode) {
         setResizeState(null);
+        if (resizeHistoryActiveRef.current) {
+          resizeHistoryActiveRef.current = false;
+          endHistoryTransaction();
+        }
         return;
       }
       const dw = (event.clientX - resizeState.startX) / viewport.scale;
@@ -2263,6 +2785,44 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
     setPointerWorld(null);
   };
 
+  const commitLassoSelection = useCallback((): void => {
+    if (!lassoState) return;
+    const selectionRect = {
+      left: Math.min(lassoState.startX, lassoState.currentX),
+      right: Math.max(lassoState.startX, lassoState.currentX),
+      top: Math.min(lassoState.startY, lassoState.currentY),
+      bottom: Math.max(lassoState.startY, lassoState.currentY)
+    };
+
+    const matched = doc.nodes
+      .filter((node) => {
+        const nodeRect = {
+          left: node.x * viewport.scale + viewport.x,
+          right: (node.x + node.width) * viewport.scale + viewport.x,
+          top: node.y * viewport.scale + viewport.y,
+          bottom: (node.y + node.height) * viewport.scale + viewport.y
+        };
+        return lassoState.mode === "intersect" ? intersects(selectionRect, nodeRect) : containsRect(selectionRect, nodeRect);
+      })
+      .map((node) => node.id);
+
+    setSelection(matched);
+    setLassoState(null);
+  }, [doc.nodes, lassoState, setSelection, viewport.scale, viewport.x, viewport.y]);
+
+  useEffect(() => {
+    if (!lassoState) return;
+
+    const handleWindowMouseUp = (): void => {
+      commitLassoSelection();
+    };
+
+    window.addEventListener("mouseup", handleWindowMouseUp);
+    return () => {
+      window.removeEventListener("mouseup", handleWindowMouseUp);
+    };
+  }, [commitLassoSelection, lassoState]);
+
   const onCanvasMouseUp = (event: MouseEvent<HTMLDivElement>): void => {
     if (dragState && !linkModeSource) {
       const updates = dragState.movingIds.map((id) => ({
@@ -2273,33 +2833,19 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       updateNodePositions(updates);
     }
     setDragState(null);
+    if (dragHistoryActiveRef.current) {
+      dragHistoryActiveRef.current = false;
+      endHistoryTransaction();
+    }
     setPanState(null);
     setResizeState(null);
+    if (resizeHistoryActiveRef.current) {
+      resizeHistoryActiveRef.current = false;
+      endHistoryTransaction();
+    }
     commitCanvasTagDragFromPoint(event.clientX, event.clientY);
 
-    if (lassoState) {
-      const selectionRect = {
-        left: Math.min(lassoState.startX, lassoState.currentX),
-        right: Math.max(lassoState.startX, lassoState.currentX),
-        top: Math.min(lassoState.startY, lassoState.currentY),
-        bottom: Math.max(lassoState.startY, lassoState.currentY)
-      };
-
-      const matched = doc.nodes
-        .filter((node) => {
-          const nodeRect = {
-            left: node.x * viewport.scale + viewport.x,
-            right: (node.x + node.width) * viewport.scale + viewport.x,
-            top: node.y * viewport.scale + viewport.y,
-            bottom: (node.y + node.height) * viewport.scale + viewport.y
-          };
-          return intersects(selectionRect, nodeRect);
-        })
-        .map((node) => node.id);
-
-      setSelection(matched);
-      setLassoState(null);
-    }
+    commitLassoSelection();
 
     if (linkModeSource) {
       if (hoverLinkTarget) {
@@ -2350,7 +2896,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         setSelection(movingSelection);
       }
     } else {
-      selectSingle(node.id);
+      selectSingleAsNavigation(node.id);
       movingSelection = selectedIds.includes(node.id) && selectedIds.length > 1 ? selectedIds : [node.id];
     }
 
@@ -2358,7 +2904,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
 
     clearTextSelection();
     const baseMovingIds = movingSelection;
-    const movingIds = expandMovingIdsForMagnetics(baseMovingIds, doc.nodes, magneticNodeIds);
+    const movingIds = expandMovingIdsForMagnetics(baseMovingIds, doc.nodes, magneticNodeIds, attachedMagnetByNodeId);
     const origins: Record<string, { x: number; y: number }> = {};
     for (const id of movingIds) {
       const found = doc.nodes.find((entry) => entry.id === id);
@@ -2375,6 +2921,8 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       dy: 0,
       origins
     });
+    beginHistoryTransaction();
+    dragHistoryActiveRef.current = true;
   };
 
   const applyNodeSelectionFromTagChipClick = useCallback(
@@ -2389,9 +2937,9 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
         }
         return;
       }
-      selectSingle(nodeId);
+      selectSingleAsNavigation(nodeId);
     },
-    [selectSingle, selectedIds, setSelection, toggleSelected]
+    [selectSingleAsNavigation, selectedIds, setSelection, toggleSelected]
   );
 
   const clearCanvasTagChipSelections = useCallback((): void => {
@@ -2526,6 +3074,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
           styleTitleFont(styleProps),
           node.tags ?? [],
           allKnownTags,
+          wikiLinkNodes,
           doc.styles ?? [],
           doc.rules ?? [],
           styleTagPreviews,
@@ -2586,6 +3135,8 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       originWidth: node.width,
       originHeight: node.height
     });
+    beginHistoryTransaction();
+    resizeHistoryActiveRef.current = true;
   };
 
   const onNodeTitleDoubleClick = (event: MouseEvent<HTMLDivElement>, node: MncNode): void => {
@@ -2607,6 +3158,10 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
 
   const onNodeMouseUp = (event: MouseEvent<HTMLDivElement>, node: MncNode): void => {
     event.stopPropagation();
+    if (lassoState) {
+      commitLassoSelection();
+      return;
+    }
     if (draggingTagChipRef.current) {
       commitCanvasTagDragFromPoint(event.clientX, event.clientY);
       return;
@@ -2625,6 +3180,10 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       }));
       updateNodePositions(updates);
       setDragState(null);
+      if (dragHistoryActiveRef.current) {
+        dragHistoryActiveRef.current = false;
+        endHistoryTransaction();
+      }
     }
   };
 
@@ -2861,7 +3420,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
       onDoubleClick={onCanvasDoubleClick}
       onMouseMove={onCanvasMouseMove}
       onMouseLeave={onCanvasMouseLeave}
-      onMouseUp={onCanvasMouseUp}
+      onMouseUpCapture={onCanvasMouseUp}
       onWheel={onWheel}
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
@@ -2892,23 +3451,48 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
           >
             <path d="M 0 0 L 4 2 L 0 4 z" fill="#2563eb" />
           </marker>
+          <marker
+            id="edge-arrow-back-body"
+            markerWidth={6}
+            markerHeight={6}
+            refX={5}
+            refY={3}
+            orient="auto"
+            markerUnits="strokeWidth"
+          >
+            <path d="M 0 0 L 6 3 L 0 6 z" fill="#94a3b8" />
+          </marker>
         </defs>
-        {edgeBuckets.back.map(({ edge, id }, index) => {
+        {edgeBuckets.back.map(({ edge, id, isBodyLink, laneOffset, testId }, index) => {
           const source = nodeById.get(edge.source);
           const target = nodeById.get(edge.target);
           if (!source || !target) return null;
-          const path = edgeBezierPath(edgeScreenBezier(source, target, viewport));
-          const selected = selectedEdgeId === id;
+          const path = edgeBezierPath(
+            edge.source === edge.target
+              ? edgeSelfLoopBezier(source, viewport, { laneOffset })
+              : edgeScreenBezier(source, target, viewport, { laneOffset })
+          );
+          const selected = selectedEdgeId === id || (selectedNodeIdSet.has(edge.source) && selectedNodeIdSet.has(edge.target));
           return (
             <g key={`edge-back-${index}`}>
               <path
-                data-testid={`edge-${edge.source}-${edge.target}`}
+                data-testid={testId}
                 d={path}
                 className="canvas-edge-path"
-                stroke={selected ? "#2563eb" : "#334155"}
-                strokeWidth={selected ? baseEdgeStrokeWidth + selectedEdgeStrokeBonus : baseEdgeStrokeWidth}
+                stroke={selected ? "#2563eb" : isBodyLink ? "#94a3b8" : "#334155"}
+                strokeWidth={selected ? baseEdgeStrokeWidth + selectedEdgeStrokeBonus : isBodyLink ? baseEdgeStrokeWidth - 0.35 : baseEdgeStrokeWidth}
                 fill="none"
-                markerEnd={edge.directed ? (selected ? "url(#edge-arrow-back-selected)" : "url(#edge-arrow-back)") : undefined}
+                markerEnd={
+                  edge.directed
+                    ? selected
+                      ? "url(#edge-arrow-back-selected)"
+                      : isBodyLink
+                        ? "url(#edge-arrow-back-body)"
+                        : "url(#edge-arrow-back)"
+                    : undefined
+                }
+                strokeDasharray={isBodyLink ? "8 7" : undefined}
+                opacity={isBodyLink && !selected ? 0.9 : 1}
                 strokeLinecap="round"
               />
               <path
@@ -2916,6 +3500,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 className="canvas-edge-hit-path"
                 strokeWidth={16}
                 onMouseDown={(event) => onEdgeMouseDown(event, id)}
+                onDoubleClick={(event) => onEdgeDoubleClick(event, edge)}
               />
             </g>
           );
@@ -3036,6 +3621,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     return (
                   <textarea
                     ref={editorRef}
+                    data-native-undo="true"
                     data-testid={`node-title-editor-${node.id}`}
                     className="canvas-node-title-editor"
                     autoComplete="off"
@@ -3055,6 +3641,10 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     onMouseDown={(event) => event.stopPropagation()}
                     onChange={(event) => {
                       const title = event.target.value;
+                      if (inlineTitleHistoryNodeRef.current !== node.id) {
+                        beginHistoryTransaction();
+                        inlineTitleHistoryNodeRef.current = node.id;
+                      }
                       if (autoLayoutEditingNodeId === node.id) {
                         applyInlineAutoSize(node, title, titleFontSize);
                       } else {
@@ -3102,7 +3692,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                           }
                           return;
                         }
-                        if ((event.key === "Enter" && !event.shiftKey) || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                        if ((event.key === "Enter" && !event.shiftKey) || /[.,;:!?]/.test(event.key)) {
                           event.preventDefault();
                           const selected = inlineTagOptions[inlineTagIndex] ?? `#${inlineTagQuery.query}`;
                           commitInlineTag(selected, node.title, event.key);
@@ -3192,7 +3782,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                           openBodyEditorFromNodeBodyInteraction(node);
                         }}
                       >
-                        {preview}
+                        {renderBodyPreviewWithWikiLinks(preview, wikiLinkNodes, (targetId) => focusNodeInCanvas(targetId, true))}
                       </div>
                     ) : null}
                     <div
@@ -3364,23 +3954,48 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
           >
             <path d="M 0 0 L 4 2 L 0 4 z" fill="#2563eb" />
           </marker>
+          <marker
+            id="edge-arrow-front-body"
+            markerWidth={6}
+            markerHeight={6}
+            refX={5}
+            refY={3}
+            orient="auto"
+            markerUnits="strokeWidth"
+          >
+            <path d="M 0 0 L 6 3 L 0 6 z" fill="#94a3b8" />
+          </marker>
         </defs>
-        {edgeBuckets.front.map(({ edge, id }, index) => {
+        {edgeBuckets.front.map(({ edge, id, isBodyLink, laneOffset, testId }, index) => {
           const source = nodeById.get(edge.source);
           const target = nodeById.get(edge.target);
           if (!source || !target) return null;
-          const path = edgeBezierPath(edgeScreenBezier(source, target, viewport));
-          const selected = selectedEdgeId === id;
+          const path = edgeBezierPath(
+            edge.source === edge.target
+              ? edgeSelfLoopBezier(source, viewport, { laneOffset })
+              : edgeScreenBezier(source, target, viewport, { laneOffset })
+          );
+          const selected = selectedEdgeId === id || (selectedNodeIdSet.has(edge.source) && selectedNodeIdSet.has(edge.target));
           return (
             <g key={`edge-front-${index}`}>
               <path
-                data-testid={`edge-${edge.source}-${edge.target}`}
+                data-testid={testId}
                 d={path}
                 className="canvas-edge-path"
-                stroke={selected ? "#2563eb" : "#334155"}
-                strokeWidth={selected ? baseEdgeStrokeWidth + selectedEdgeStrokeBonus : baseEdgeStrokeWidth}
+                stroke={selected ? "#2563eb" : isBodyLink ? "#94a3b8" : "#334155"}
+                strokeWidth={selected ? baseEdgeStrokeWidth + selectedEdgeStrokeBonus : isBodyLink ? baseEdgeStrokeWidth - 0.35 : baseEdgeStrokeWidth}
                 fill="none"
-                markerEnd={edge.directed ? (selected ? "url(#edge-arrow-front-selected)" : "url(#edge-arrow-front)") : undefined}
+                markerEnd={
+                  edge.directed
+                    ? selected
+                      ? "url(#edge-arrow-front-selected)"
+                      : isBodyLink
+                        ? "url(#edge-arrow-front-body)"
+                        : "url(#edge-arrow-front)"
+                    : undefined
+                }
+                strokeDasharray={isBodyLink ? "8 7" : undefined}
+                opacity={isBodyLink && !selected ? 0.9 : 1}
                 strokeLinecap="round"
               />
               <path
@@ -3388,6 +4003,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 className="canvas-edge-hit-path"
                 strokeWidth={16}
                 onMouseDown={(event) => onEdgeMouseDown(event, id)}
+                onDoubleClick={(event) => onEdgeDoubleClick(event, edge)}
               />
             </g>
           );
@@ -3496,6 +4112,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     return (
                       <textarea
                         ref={editorRef}
+                        data-native-undo="true"
                         data-testid={`node-title-editor-${node.id}`}
                         className="canvas-node-title-editor"
                         autoComplete="off"
@@ -3513,8 +4130,12 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                           textAlign: titleJustification
                         }}
                         onMouseDown={(event) => event.stopPropagation()}
-                    onChange={(event) => {
-                      const title = event.target.value;
+                        onChange={(event) => {
+                          const title = event.target.value;
+                          if (inlineTitleHistoryNodeRef.current !== node.id) {
+                            beginHistoryTransaction();
+                            inlineTitleHistoryNodeRef.current = node.id;
+                          }
                           if (autoLayoutEditingNodeId === node.id) {
                             applyInlineAutoSize(node, title, titleFontSize);
                           } else {
@@ -3562,7 +4183,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                               }
                               return;
                             }
-                            if ((event.key === "Enter" && !event.shiftKey) || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                            if ((event.key === "Enter" && !event.shiftKey) || /[.,;:!?]/.test(event.key)) {
                               event.preventDefault();
                               const selected = inlineTagOptions[inlineTagIndex] ?? `#${inlineTagQuery.query}`;
                               commitInlineTag(selected, node.title, event.key);
@@ -3658,7 +4279,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                           openBodyEditorFromNodeBodyInteraction(node);
                         }}
                       >
-                        {preview}
+                        {renderBodyPreviewWithWikiLinks(preview, wikiLinkNodes, (targetId) => focusNodeInCanvas(targetId, true))}
                       </div>
                     ) : null}
                     <div
@@ -3884,6 +4505,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 setAnchoredBodyResizing(false);
                 event.stopPropagation();
               }}
+              onKeyDownCapture={handleDocumentUndoCapture}
             >
             <div
               className="node-body-popover-grab"
@@ -3914,20 +4536,62 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
               className="node-body-popover-editor"
               testId={`node-body-editor-${bodyEditorNode.id}`}
               value={bodyEditorNode.body}
+              wikiLinkNodes={wikiLinkNodes}
+              onNavigateWikiLink={(targetId) => {
+                setBodyEditorNodeId(null);
+                focusNodeInCanvas(targetId, true);
+              }}
               style={{
                 fontFamily: styleTextFont(resolvedStyleByNodeId[bodyEditorNode.id])
               }}
               onChange={(nextValue, caret) => {
+                if (bodyEditorHistoryNodeRef.current !== bodyEditorNode.id) {
+                  beginHistoryTransaction();
+                  bodyEditorHistoryNodeRef.current = bodyEditorNode.id;
+                }
                 setNodeBody(bodyEditorNode.id, nextValue);
                 const query = findTagQuery(nextValue, caret);
+                const suppressWikiQuery = suppressNextBodyWikiLinkQueryNodeIdRef.current === bodyEditorNode.id;
+                if (suppressWikiQuery) {
+                  suppressNextBodyWikiLinkQueryNodeIdRef.current = null;
+                }
+                const wikiQuery = suppressWikiQuery ? null : findWikiLinkQuery(nextValue, caret);
                 const anchor = bodyEditorRef.current?.getCursorClientRect(caret);
                 if (query && anchor) {
                   setBodyInlineTagState({ nodeId: bodyEditorNode.id, query, anchor });
                 } else {
                   setBodyInlineTagState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
                 }
+                if (wikiQuery && anchor) {
+                  setBodyWikiLinkState({ nodeId: bodyEditorNode.id, query: wikiQuery, anchor });
+                  setBodyWikiLinkIndex(0);
+                } else {
+                  setBodyWikiLinkState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
+                }
               }}
               onKeyDown={(event, currentValue, cursor) => {
+                if (bodyWikiLinkState?.nodeId === bodyEditorNode.id) {
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    if (bodyWikiLinkSuggestions.length > 0) {
+                      setBodyWikiLinkIndex((value) => (value + 1) % bodyWikiLinkSuggestions.length);
+                    }
+                    return;
+                  }
+                  if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    if (bodyWikiLinkSuggestions.length > 0) {
+                      setBodyWikiLinkIndex((value) => (value - 1 + bodyWikiLinkSuggestions.length) % bodyWikiLinkSuggestions.length);
+                    }
+                    return;
+                  }
+                  if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+                    event.preventDefault();
+                    if (commitBodyWikiLink()) {
+                      return;
+                    }
+                  }
+                }
                 if (bodyInlineTagState?.nodeId === bodyEditorNode.id) {
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
@@ -3943,14 +4607,14 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     }
                     return;
                   }
-                  if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                  if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab" || /[.,;:!?]/.test(event.key)) {
                     event.preventDefault();
                     if (commitBodyInlineTag(undefined, event.key)) {
                       return;
                     }
                   }
                 }
-                if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                if (event.key === "Enter" || event.key === "Tab" || /[.,;:!?]/.test(event.key)) {
                   const next = commitBodyTag(bodyEditorNode.id, currentValue, cursor, event.key);
                   if (next != null) {
                     event.preventDefault();
@@ -3967,11 +4631,19 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                     setBodyInlineTagIndex(0);
                     return;
                   }
+                  if (bodyWikiLinkState?.nodeId === bodyEditorNode.id) {
+                    setBodyWikiLinkState(null);
+                    setBodyWikiLinkIndex(0);
+                    return;
+                  }
                   setNodeTagPopover(null);
                   setBodyEditorNodeId(null);
                 }
               }}
               onBlur={(currentValue, cursor) => {
+                if (bodyWikiLinkState?.nodeId === bodyEditorNode.id) {
+                  commitBodyWikiLink();
+                }
                 if (bodyInlineTagState?.nodeId === bodyEditorNode.id) {
                   const committed = commitBodyInlineTag();
                   if (!committed) {
@@ -3980,8 +4652,43 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                   }
                 }
                 setBodyInlineTagState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
+                setBodyWikiLinkState((current) => (current?.nodeId === bodyEditorNode.id ? null : current));
+                if (bodyEditorHistoryNodeRef.current === bodyEditorNode.id) {
+                  bodyEditorHistoryNodeRef.current = null;
+                  endHistoryTransaction();
+                }
               }}
             />
+            {bodyWikiLinkState?.nodeId === bodyEditorNode.id ? (
+              <div
+                ref={bodyWikiLinkPopoverRef}
+                className="tag-suggest-popover tag-suggest-inline"
+                data-testid={`wiki-link-suggestions-body-inline-${bodyEditorNode.id}`}
+                onWheelCapture={(event) => {
+                  event.stopPropagation();
+                }}
+                style={{
+                  left: bodyWikiLinkState.anchor.left,
+                  top: bodyWikiLinkState.anchor.top + bodyWikiLinkState.anchor.height + 4
+                }}
+              >
+                {(bodyWikiLinkSuggestions.length > 0
+                  ? bodyWikiLinkSuggestions
+                  : [{ id: "__create__", title: bodyWikiLinkState.query.query.trim() }]).map((node, index) => (
+                  <button
+                    type="button"
+                    key={`${node.id}-${node.title}`}
+                    className={`${index === bodyWikiLinkIndex ? "active" : ""}${node.id === "__create__" ? " create-option" : ""}`}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      commitBodyWikiLink(index);
+                    }}
+                  >
+                    {node.id === "__create__" ? `Create node "${node.title}"` : node.title}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {bodyInlineTagState?.nodeId === bodyEditorNode.id ? (
               <div
                 className="tag-suggest-popover tag-suggest-inline"
@@ -4226,7 +4933,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                       }
                       return;
                     }
-                    if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                    if (event.key === "Enter" || event.key === "Tab" || /[.,;:!?]/.test(event.key)) {
                       event.preventDefault();
                       commitNodeTagPopoverOption();
                       return;
@@ -4337,6 +5044,7 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 height: editor.height
               }}
               onMouseDown={(event) => event.stopPropagation()}
+              onKeyDownCapture={handleDocumentUndoCapture}
               onMouseUp={(event) => {
                 const target = event.currentTarget;
                 const rect = target.getBoundingClientRect();
@@ -4387,12 +5095,17 @@ export function CanvasView({ onTagChipDoubleClick }: CanvasViewProps) {
                 className="node-body-popover-editor"
                 testId={`node-body-tearoff-editor-${editor.nodeId}`}
                 value={node.body}
+                wikiLinkNodes={wikiLinkNodes}
+                onNavigateWikiLink={(targetId) => {
+                  setTornOffEditors((current) => current.filter((entry) => entry.nodeId !== editor.nodeId));
+                  focusNodeInCanvas(targetId, true);
+                }}
                 style={{
                   fontFamily: styleTextFont(resolvedStyleByNodeId[editor.nodeId])
                 }}
                 onChange={(nextValue) => setNodeBody(editor.nodeId, nextValue)}
                 onKeyDown={(event, currentValue, cursor) => {
-                  if (event.key === "Enter" || event.key === "Tab" || event.key === " " || /[.,;:!?]/.test(event.key)) {
+                  if (event.key === "Enter" || event.key === "Tab" || /[.,;:!?]/.test(event.key)) {
                     const next = commitBodyTag(editor.nodeId, currentValue, cursor, event.key);
                     if (next != null) {
                       event.preventDefault();

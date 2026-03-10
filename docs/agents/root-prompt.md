@@ -20,7 +20,7 @@ Non-negotiables:
 MNC v0.2 normative rules (do not guess; follow spec exactly):
 - Structural directives count ONLY at column 0; leading spaces/tabs prevent directive recognition. Escaping uses leading backslash.
 - Node blocks start with `== NODEID: Title (props)` at column 0; node body is raw Markdown until the next `== ` at column 0.
-- Inline links `[Text](mnc:NODEID "Type")` create authoritative directional edges; link extraction MUST ignore fenced code blocks delimited by ``` or ~~~.
+- Internal body links use wiki-link syntax `[[Target Node]]` or `[[Target Node|Display text]]`; link extraction MUST ignore fenced code blocks delimited by ``` or ~~~.
 - Optional `- link:` lines can override edge metadata or create structural-only edges; merge rules are deterministic per spec.
 - Canonical save must follow spec ordering (sections + nodes sorted, property ordering) while preserving node bodies byte-for-byte except newline normalization.
 
@@ -125,4 +125,3 @@ Start by:
 Provide a short plan, then begin implementing.
 
 Lastly, be sure to create a sensible .gitignore file.
-

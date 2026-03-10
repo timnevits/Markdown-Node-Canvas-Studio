@@ -26,7 +26,6 @@ window.__TAURI_INTERNALS__ = {
                 ["pos", `${Math.round(node.x)},${Math.round(node.y)}`],
                 ["size", `${Math.round(node.width)}x${Math.round(node.height)}`]
               ] as Array<[string, string | null]>)
-                .concat(node.magnet ? [["magnet", null]] : [])
                 .concat(node.tags && node.tags.length ? [["tags", node.tags.join(",")]] : []),
               body: node.body
             }))
@@ -67,7 +66,6 @@ window.__TAURI_INTERNALS__ = {
                 y: number;
                 width: number;
                 height: number;
-                magnet: boolean;
                 tags: string[];
               }>;
               edges: Array<{
@@ -91,12 +89,11 @@ window.__TAURI_INTERNALS__ = {
             nodes: (input?.nodes ?? []).map((node) => ({
               id: node.id,
               title: node.title,
-            body: node.body,
-            x: node.x,
+              body: node.body,
+              x: node.x,
               y: node.y,
               width: node.width,
               height: node.height,
-              magnet: node.magnet,
               tags: node.tags
             })),
           edges: (input?.edges ?? []).map((edge) => ({

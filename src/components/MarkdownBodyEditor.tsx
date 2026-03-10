@@ -6,6 +6,7 @@ import { Decoration, EditorView, ViewPlugin, ViewUpdate, keymap, type Decoration
 import { tags as t } from "@lezer/highlight";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, type CSSProperties } from "react";
 import { textareaCaretClientRect, type CaretClientRect } from "../domain/caret";
+import { buildTitleToNodeIds, extractWikiLinkTokens } from "../domain/wikiLinks";
 
 const useCodeMirrorBodyEditor = (() => {
   const raw = import.meta.env.VITE_MNC_USE_CM_BODY;
@@ -77,13 +78,15 @@ interface MarkdownBodyEditorProps {
   testId?: string;
   style?: CSSProperties;
   disabled?: boolean;
+  wikiLinkNodes?: Array<{ id: string; title: string }>;
+  onNavigateWikiLink?: (targetId: string, label: string) => void;
   onChange: (value: string, cursor: number) => void;
   onKeyDown?: (event: MarkdownBodyKeyEvent, value: string, cursor: number) => void;
   onBlur?: (value: string, cursor: number) => void;
 }
 
 export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownBodyEditorProps>(function MarkdownBodyEditor(
-  { value, className, testId, style, disabled = false, onChange, onKeyDown, onBlur },
+  { value, className, testId, style, disabled = false, wikiLinkNodes = [], onNavigateWikiLink, onChange, onKeyDown, onBlur },
   ref
 ) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -94,15 +97,20 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
   const onChangeRef = useRef(onChange);
   const onBlurRef = useRef(onBlur);
   const onKeyDownRef = useRef(onKeyDown);
+  const wikiLinkNodesRef = useRef(wikiLinkNodes);
+  const onNavigateWikiLinkRef = useRef(onNavigateWikiLink);
 
   const editableCompartment = useMemo(() => new Compartment(), []);
   const keyHandlerCompartment = useMemo(() => new Compartment(), []);
+  const wikiLinkCompartment = useMemo(() => new Compartment(), []);
 
   valueRef.current = value;
   disabledRef.current = disabled;
   onChangeRef.current = onChange;
   onBlurRef.current = onBlur;
   onKeyDownRef.current = onKeyDown;
+  wikiLinkNodesRef.current = wikiLinkNodes;
+  onNavigateWikiLinkRef.current = onNavigateWikiLink;
 
   useImperativeHandle(ref, () => ({
     focus: () => {
@@ -210,6 +218,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           syntaxHighlighting(markdownHighlightStyle),
           markdownDecorationPlugin,
+          wikiLinkCompartment.of(createWikiLinkExtension()),
           editableCompartment.of(EditorView.editable.of(!disabledRef.current)),
           keyHandlerCompartment.of(Prec.high(createKeyHandlerExtension())),
           keymap.of([...defaultKeymap, ...historyKeymap]),
@@ -228,7 +237,16 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
       viewRef.current = null;
       view.destroy();
     };
-  }, [editableCompartment, keyHandlerCompartment]);
+  }, [editableCompartment, keyHandlerCompartment, wikiLinkCompartment]);
+
+  useEffect(() => {
+    if (!useCodeMirrorBodyEditor) return;
+    const view = viewRef.current;
+    if (!view) return;
+    void view.dispatch({
+      effects: [wikiLinkCompartment.reconfigure(createWikiLinkExtension())]
+    });
+  }, [wikiLinkCompartment, wikiLinkNodes, onNavigateWikiLink]);
 
   useEffect(() => {
     if (!useCodeMirrorBodyEditor) return;
@@ -239,6 +257,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
     content.setAttribute("autocomplete", "off");
     content.setAttribute("spellcheck", "false");
     content.setAttribute("data-gramm", "false");
+    content.setAttribute("data-native-undo", "true");
     if (testId) {
       content.setAttribute("data-testid", testId);
     } else {
@@ -250,6 +269,7 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
     return (
       <textarea
         ref={textareaRef}
+        data-native-undo="true"
         data-testid={testId}
         className={className}
         style={style}
@@ -336,6 +356,86 @@ export const MarkdownBodyEditor = forwardRef<MarkdownBodyEditorHandle, MarkdownB
       }
     });
   }
+
+function createWikiLinkExtension(): Extension {
+    const titleToIds = buildTitleToNodeIds(wikiLinkNodesRef.current);
+    const updateFollowCursor = (view: EditorView, event?: MouseEvent | KeyboardEvent): void => {
+      const dom = view.dom;
+      if (!event) {
+        dom.classList.remove("cm-wiki-link-follow-cursor");
+        return;
+      }
+      if (!(event.metaKey || event.ctrlKey)) {
+        dom.classList.remove("cm-wiki-link-follow-cursor");
+        return;
+      }
+      if (!("clientX" in event)) return;
+      const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+      if (position == null) {
+        dom.classList.remove("cm-wiki-link-follow-cursor");
+        return;
+      }
+      const token = extractWikiLinkTokens(view.state.doc.toString(), titleToIds).find(
+        (entry) => position >= entry.start && position <= entry.end
+      );
+      dom.classList.toggle("cm-wiki-link-follow-cursor", Boolean(token?.targetId));
+    };
+    const decorationPlugin = ViewPlugin.fromClass(
+      class {
+        decorations: DecorationSet;
+        constructor(view: EditorView) {
+          this.decorations = buildWikiLinkDecorations(view, titleToIds);
+        }
+        update(update: ViewUpdate): void {
+          if (update.docChanged || update.viewportChanged) {
+            this.decorations = buildWikiLinkDecorations(update.view, titleToIds);
+          }
+          if (update.focusChanged && !update.view.hasFocus) {
+            update.view.dom.classList.remove("cm-wiki-link-follow-cursor");
+          }
+        }
+      },
+      {
+        decorations: (value) => value.decorations
+      }
+    );
+
+    return [
+      decorationPlugin,
+      EditorView.domEventHandlers({
+        click: (event, view) => {
+          if (!(event.metaKey || event.ctrlKey)) return false;
+          const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+          if (position == null) return false;
+          const token = extractWikiLinkTokens(view.state.doc.toString(), titleToIds).find(
+            (entry) => position >= entry.start && position <= entry.end
+          );
+          if (!token?.targetId) return false;
+          event.preventDefault();
+          onNavigateWikiLinkRef.current?.(token.targetId, token.displayText);
+          return true;
+        },
+        mousemove: (event, view) => {
+          updateFollowCursor(view, event);
+          return false;
+        },
+        mouseleave: (_event, view) => {
+          view.dom.classList.remove("cm-wiki-link-follow-cursor");
+          return false;
+        },
+        keydown: (event, view) => {
+          if (event.key === "Meta" || event.key === "Control") {
+            updateFollowCursor(view, event);
+          }
+          return false;
+        },
+        keyup: (_event, view) => {
+          view.dom.classList.remove("cm-wiki-link-follow-cursor");
+          return false;
+        }
+      })
+    ];
+  }
 });
 
 function buildMarkdownDecorations(view: EditorView): DecorationSet {
@@ -387,5 +487,19 @@ function buildMarkdownDecorations(view: EditorView): DecorationSet {
     offset = lineEnd + 1;
   }
 
+  return builder.finish();
+}
+
+function buildWikiLinkDecorations(view: EditorView, titleToIds: Map<string, string[]>): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const token of extractWikiLinkTokens(view.state.doc.toString(), titleToIds)) {
+    builder.add(
+      token.start,
+      token.end,
+      Decoration.mark({
+        class: token.targetId ? "cm-wiki-link cm-wiki-link-resolved" : "cm-wiki-link cm-wiki-link-unresolved"
+      })
+    );
+  }
   return builder.finish();
 }

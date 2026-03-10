@@ -1,15 +1,13 @@
 # tests/fixtures/25_title_alias_missing_failure.mncanvas
-# Purpose: Title alias fails when target title does not exist.
-# Expected: FAIL
-# Expected error code: E_ALIAS_UNRESOLVED
+# Purpose: Missing wiki links remain unresolved when no target title exists.
+# Expected: PASS
 # Expected:
-# - Alias mnc:"No Such Node" resolves to no nodes.
-# - Validation fails deterministically with E_ALIAS_UNRESOLVED.
+# - [[No Such Node|x]] does not derive an edge.
 
 = canvas: Title Alias Missing Failure v0.3
 
 == A01: Source
-Missing link [x](mnc:"No Such Node").
+Missing link [[No Such Node|x]].
 
 == B01: Existing Node
 Not referenced by alias.

@@ -18,7 +18,7 @@ This file tracks implementation changes that should be reflected in the formal M
 
 4. Magnetic behavior moved from node property to tag style property
 - Status: implemented in app behavior + inspector UI.
-- Need in spec: define `magnetic` as a tag/style property (not node-local), precedence resolution with multiple tags, and legacy node-level `magnet` handling/migration.
+- Need in spec: define `magnetic` as a tag/style property (not node-local), precedence resolution with multiple tags, and that legacy node-level `magnet` is tolerated on read but dropped from canonical save.
 
 5. Style property key names normalized
 - Status: implemented in app style model and inspector.

@@ -20,6 +20,7 @@ pub struct DocumentSettings {
     pub hide_resize_corner: bool,
     pub show_multiple_emoji: bool,
     pub show_line_breaks_in_text_preview: bool,
+    pub always_show_body_links: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

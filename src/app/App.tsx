@@ -2,6 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { CanvasView } from "../canvas/CanvasView";
 import { InspectorPanel, type InspectorTab } from "../components/InspectorPanel";
+import {
+  GRAPH_CLIPBOARD_MIME,
+  buildGraphClipboardPayload,
+  getStashedGraphClipboardPayload,
+  graphClipboardToMarkdown,
+  parseGraphClipboardPayload,
+  stashGraphClipboardPayload
+} from "../domain/graphClipboard";
 import { hasBackendInvoke, subscribeNativeMenu } from "../domain/tauriBridge";
 import { TearOffBodyWindow } from "./TearOffBodyWindow";
 import { useAppStore } from "../state/store";
@@ -11,7 +19,12 @@ const DEFAULT_INSPECTOR_WIDTH = 360;
 function isTextEditingTarget(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null;
   if (!element) return false;
-  return element.tagName === "INPUT" || element.tagName === "TEXTAREA" || element.isContentEditable === true;
+  return (
+    Boolean(element.closest("[data-native-undo='true']")) ||
+    element.tagName === "INPUT" ||
+    element.tagName === "TEXTAREA" ||
+    element.isContentEditable === true
+  );
 }
 
 function isToggleInspectorShortcut(event: KeyboardEvent): boolean {
@@ -22,6 +35,47 @@ function isToggleInspectorShortcut(event: KeyboardEvent): boolean {
     return event.metaKey && event.altKey && !event.ctrlKey;
   }
   return event.ctrlKey && event.shiftKey && !event.metaKey;
+}
+
+function isUndoShortcut(event: KeyboardEvent): boolean {
+  const isZKey = event.code === "KeyZ" || event.key.toLowerCase() === "z";
+  return isZKey && !event.shiftKey && (event.metaKey || event.ctrlKey);
+}
+
+function isCopyShortcut(event: KeyboardEvent): boolean {
+  const key = event.key.toLowerCase();
+  return key === "c" && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+}
+
+function isCutShortcut(event: KeyboardEvent): boolean {
+  const key = event.key.toLowerCase();
+  return key === "x" && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+}
+
+function isPasteShortcut(event: KeyboardEvent): boolean {
+  const key = event.key.toLowerCase();
+  return key === "v" && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+}
+
+function isRedoShortcut(event: KeyboardEvent): boolean {
+  const key = event.key.toLowerCase();
+  const isShiftedZ = (event.code === "KeyZ" || key === "z") && event.shiftKey && (event.metaKey || event.ctrlKey);
+  const isCtrlY = key === "y" && event.ctrlKey && !event.metaKey;
+  return isShiftedZ || isCtrlY;
+}
+
+function isNavigateBackShortcut(event: KeyboardEvent): boolean {
+  const key = event.key;
+  const bracket = (event.code === "BracketLeft" || key === "[") && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+  const arrow = key === "ArrowLeft" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey;
+  return bracket || arrow;
+}
+
+function isNavigateForwardShortcut(event: KeyboardEvent): boolean {
+  const key = event.key;
+  const bracket = (event.code === "BracketRight" || key === "]") && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+  const arrow = key === "ArrowRight" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey;
+  return bracket || arrow;
 }
 
 export function App() {
@@ -35,6 +89,12 @@ function MainApp() {
   const openFromBackend = useAppStore((state) => state.openFromBackend);
   const saveToBackend = useAppStore((state) => state.saveToBackend);
   const saveAsToBackend = useAppStore((state) => state.saveAsToBackend);
+  const undo = useAppStore((state) => state.undo);
+  const redo = useAppStore((state) => state.redo);
+  const navigateBack = useAppStore((state) => state.navigateBack);
+  const navigateForward = useAppStore((state) => state.navigateForward);
+  const pasteGraphClipboardPayload = useAppStore((state) => state.pasteGraphClipboardPayload);
+  const deleteSelectedNodes = useAppStore((state) => state.deleteSelectedNodes);
   const doc = useAppStore((state) => state.doc);
   const currentFilePath = useAppStore((state) => state.currentFilePath);
   const isReadOnly = useAppStore((state) => state.isReadOnly);
@@ -168,17 +228,114 @@ function MainApp() {
   );
 
   useEffect(() => {
+    const copySelectedSubgraph = (): boolean => {
+      const state = useAppStore.getState();
+      const payload = buildGraphClipboardPayload(state.doc, state.selectedIds);
+      if (!payload) return false;
+      stashGraphClipboardPayload(payload);
+      void navigator.clipboard?.writeText(graphClipboardToMarkdown(payload)).catch(() => {
+        // The clipboard event path still handles real system clipboard writes where supported.
+      });
+      return true;
+    };
+
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (isTextEditingTarget(event.target)) return;
+      if (isCopyShortcut(event)) {
+        if (!copySelectedSubgraph()) return;
+        event.preventDefault();
+        return;
+      }
+      if (isCutShortcut(event)) {
+        if (!copySelectedSubgraph()) return;
+        event.preventDefault();
+        deleteSelectedNodes();
+        return;
+      }
+      if (isPasteShortcut(event)) {
+        const payload = getStashedGraphClipboardPayload();
+        if (!payload) return;
+        event.preventDefault();
+        pasteGraphClipboardPayload(payload);
+        return;
+      }
       if (isToggleInspectorShortcut(event)) {
         event.preventDefault();
         setInspectorVisible((value) => !value);
         return;
       }
-      if (isTextEditingTarget(event.target)) return;
+      if (isUndoShortcut(event)) {
+        event.preventDefault();
+        undo();
+        return;
+      }
+      if (isRedoShortcut(event)) {
+        event.preventDefault();
+        redo();
+        return;
+      }
+      if (isNavigateBackShortcut(event)) {
+        event.preventDefault();
+        navigateBack();
+        return;
+      }
+      if (isNavigateForwardShortcut(event)) {
+        event.preventDefault();
+        navigateForward();
+        return;
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [deleteSelectedNodes, navigateBack, navigateForward, pasteGraphClipboardPayload, redo, undo]);
+
+  useEffect(() => {
+    const copySelectedSubgraph = (clipboardData: DataTransfer | null): boolean => {
+      const state = useAppStore.getState();
+      const payload = buildGraphClipboardPayload(state.doc, state.selectedIds);
+      if (!payload) return false;
+      stashGraphClipboardPayload(payload);
+      const markdown = graphClipboardToMarkdown(payload);
+      if (clipboardData) {
+        clipboardData.setData(GRAPH_CLIPBOARD_MIME, JSON.stringify(payload));
+        clipboardData.setData("text/plain", markdown);
+      } else {
+        void navigator.clipboard?.writeText(markdown);
+      }
+      return true;
+    };
+
+    const onCopy = (event: ClipboardEvent): void => {
+      if (isTextEditingTarget(event.target)) return;
+      if (!copySelectedSubgraph(event.clipboardData)) return;
+      event.preventDefault();
+    };
+
+    const onCut = (event: ClipboardEvent): void => {
+      if (isTextEditingTarget(event.target)) return;
+      if (!copySelectedSubgraph(event.clipboardData)) return;
+      event.preventDefault();
+      deleteSelectedNodes();
+    };
+
+    const onPaste = (event: ClipboardEvent): void => {
+      if (isTextEditingTarget(event.target)) return;
+      const rawPayload = event.clipboardData?.getData(GRAPH_CLIPBOARD_MIME) ?? null;
+      const payload = parseGraphClipboardPayload(rawPayload) ?? getStashedGraphClipboardPayload();
+      if (!payload) return;
+      event.preventDefault();
+      pasteGraphClipboardPayload(payload);
+    };
+
+    window.addEventListener("copy", onCopy, { capture: true });
+    window.addEventListener("cut", onCut, { capture: true });
+    window.addEventListener("paste", onPaste, { capture: true });
+    return () => {
+      window.removeEventListener("copy", onCopy, { capture: true });
+      window.removeEventListener("cut", onCut, { capture: true });
+      window.removeEventListener("paste", onPaste, { capture: true });
+    };
+  }, [deleteSelectedNodes, pasteGraphClipboardPayload]);
 
   const requestNodeBodyFocus = (): void => {
     setInspectorVisible(true);

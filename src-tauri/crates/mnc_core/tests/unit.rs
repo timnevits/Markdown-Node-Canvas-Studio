@@ -17,16 +17,16 @@ fn escaped_directive_not_recognized() {
 }
 
 #[test]
-fn inline_links_last_title_wins() {
-    let input = "= canvas: Inline v0.2\n\n== A01: One\n[A02](mnc:A02 \"Old\") and [A02](mnc:A02 \"New\")\n\n== A02: Two\n";
+fn wiki_links_with_display_text_derive_single_edge() {
+    let input = "= canvas: Inline v0.2\n\n== A01: One\n[[Two|Old]] and [[Two|New]]\n\n== A02: Two\n";
     let doc = parse_document(input).expect("parse doc");
     let graph = derive_graph(&doc).expect("derive graph");
-    let edge = graph
+    let count = graph
         .edges
         .iter()
-        .find(|edge| edge.key.source == "A01" && edge.key.target == "A02")
-        .expect("edge");
-    assert_eq!(edge.props.get("type"), Some(&"New".to_string()));
+        .filter(|edge| edge.key.source == "A01" && edge.key.target == "A02")
+        .count();
+    assert_eq!(count, 1);
 }
 
 #[test]

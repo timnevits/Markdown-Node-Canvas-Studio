@@ -178,6 +178,7 @@ fn apply_document_settings(line: &str, settings: &mut DocumentSettings) -> Resul
             "hideResizeCorner" => settings.hide_resize_corner = next,
             "showMultipleEmoji" => settings.show_multiple_emoji = next,
             "showLineBreaksInTextPreview" => settings.show_line_breaks_in_text_preview = next,
+            "alwaysShowBodyLinks" => settings.always_show_body_links = next,
             _ => return Err(ParseError::InvalidDocumentDirective(line.to_string())),
         }
     }

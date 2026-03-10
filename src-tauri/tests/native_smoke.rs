@@ -56,7 +56,6 @@ fn projection_canonicalization_smoke() {
                 y: 210,
                 width: 220,
                 height: 120,
-                magnet: false,
                 tags: vec![],
                 base_style: None,
             },
@@ -68,7 +67,6 @@ fn projection_canonicalization_smoke() {
                 y: 210,
                 width: 220,
                 height: 120,
-                magnet: false,
                 tags: vec![],
                 base_style: None,
             },
@@ -120,6 +118,7 @@ fn projection_document_settings_roundtrip() {
             hide_resize_corner: false,
             show_multiple_emoji: true,
             show_line_breaks_in_text_preview: true,
+            always_show_body_links: true,
         },
         styles: vec![],
         rules: vec![],
@@ -131,7 +130,6 @@ fn projection_document_settings_roundtrip() {
             y: 80,
             width: 220,
             height: 120,
-            magnet: false,
             tags: vec![],
             base_style: None,
         }],
@@ -140,7 +138,7 @@ fn projection_document_settings_roundtrip() {
 
     let canonical = canonicalize_projection(input).expect("projection canonicalize");
     assert!(canonical.contains(
-        "- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true"
+        "- doc: hideTagPreview=true hideTextPreview=true showMultipleEmoji=true showLineBreaksInTextPreview=true alwaysShowBodyLinks=true"
     ));
     let (doc, _graph, _canonical_again) = parse_and_canonicalize(&canonical).expect("reparse canonical settings");
     assert!(doc.settings.hide_tag_preview);
@@ -148,4 +146,5 @@ fn projection_document_settings_roundtrip() {
     assert!(!doc.settings.hide_resize_corner);
     assert!(doc.settings.show_multiple_emoji);
     assert!(doc.settings.show_line_breaks_in_text_preview);
+    assert!(doc.settings.always_show_body_links);
 }
